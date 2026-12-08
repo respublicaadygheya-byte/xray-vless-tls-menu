@@ -16,8 +16,8 @@ info() { printf '\n[+] %s\n' "$*"; }
 download_geo_file() {
   local name="$1" url="$2" target="$3"
   info "Скачиваю $name"
-  if ! curl --fail --location --silent --show-error --progress-bar \\
-    --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 900 \\
+  if ! curl --fail --location --silent --show-error --progress-bar \
+    --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 900 \
     --output "$target" "$url"; then
     rm -f "$target"
     die "Не удалось скачать $name. Проверь доступ к raw.githubusercontent.com и повтори пункт меню 9."
