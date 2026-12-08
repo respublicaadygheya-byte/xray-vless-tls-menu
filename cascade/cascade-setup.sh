@@ -13,6 +13,15 @@ BACKUP_DIR="/usr/local/etc/xray/backups"
 GEOIP_URL="https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat"
 GEOSITE_URL="https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat"
 
+WORK_DIR=""
+cleanup() {
+  if [[ -n "${WORK_DIR:-}" ]]; then
+    rm -rf -- "$WORK_DIR"
+    WORK_DIR=""
+  fi
+}
+trap cleanup EXIT
+
 info() { printf '\n[+] %s\n' "$*"; }
 warn() { printf '\n[!] %s\n' "$*" >&2; }
 die() { printf '\n[ОШИБКА] %s\n' "$*" >&2; exit 1; }
@@ -26,7 +35,7 @@ ensure_dependencies() {
   command -v jq >/dev/null 2>&1 || missing+=(jq)
   command -v python3 >/dev/null 2>&1 || missing+=(python3)
   command -v wget >/dev/null 2>&1 || missing+=(wget)
-  if (${#missing[@]}); then
+  if ((${#missing[@]})); then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y --no-install-recommends "${missing[@]}"
@@ -52,7 +61,7 @@ restore_geo_file() {
 }
 
 main() {
-  local link work tag address port remote_id network security sni fingerprint public_key short_id flow
+  local link tag address port remote_id network security sni fingerprint public_key short_id flow
   local path mode http_host backup_stamp backup_config backup_geoip backup_geosite candidate
   local confirm routing_count
 
@@ -67,10 +76,9 @@ main() {
   printf '\n'
   [[ "$link" == vless://* ]] || die "Ожидается ссылка, начинающаяся с vless://."
 
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
+  WORK_DIR="$(mktemp -d)"
 
-  if ! python3 - "$link" > "$work/link.json" <<'PY'
+  if ! python3 - "$link" > "$WORK_DIR/link.json" <<'PY'
 import json
 import re
 import sys
@@ -138,20 +146,20 @@ PY
     die "Не удалось разобрать VLESS-ссылку."
   fi
 
-  tag="$(jq -r '.tag' "$work/link.json")"
-  address="$(jq -r '.address' "$work/link.json")"
-  port="$(jq -r '.port' "$work/link.json")"
-  remote_id="$(jq -r '.id' "$work/link.json")"
-  network="$(jq -r '.network' "$work/link.json")"
-  security="$(jq -r '.security' "$work/link.json")"
-  sni="$(jq -r '.serverName' "$work/link.json")"
-  fingerprint="$(jq -r '.fingerprint' "$work/link.json")"
-  public_key="$(jq -r '.publicKey' "$work/link.json")"
-  short_id="$(jq -r '.shortId' "$work/link.json")"
-  flow="$(jq -r '.flow' "$work/link.json")"
-  path="$(jq -r '.path' "$work/link.json")"
-  mode="$(jq -r '.mode' "$work/link.json")"
-  http_host="$(jq -r '.host' "$work/link.json")"
+  tag="$(jq -r '.tag' "$WORK_DIR/link.json")"
+  address="$(jq -r '.address' "$WORK_DIR/link.json")"
+  port="$(jq -r '.port' "$WORK_DIR/link.json")"
+  remote_id="$(jq -r '.id' "$WORK_DIR/link.json")"
+  network="$(jq -r '.network' "$WORK_DIR/link.json")"
+  security="$(jq -r '.security' "$WORK_DIR/link.json")"
+  sni="$(jq -r '.serverName' "$WORK_DIR/link.json")"
+  fingerprint="$(jq -r '.fingerprint' "$WORK_DIR/link.json")"
+  public_key="$(jq -r '.publicKey' "$WORK_DIR/link.json")"
+  short_id="$(jq -r '.shortId' "$WORK_DIR/link.json")"
+  flow="$(jq -r '.flow' "$WORK_DIR/link.json")"
+  path="$(jq -r '.path' "$WORK_DIR/link.json")"
+  mode="$(jq -r '.mode' "$WORK_DIR/link.json")"
+  http_host="$(jq -r '.host' "$WORK_DIR/link.json")"
 
   printf '\n=== Параметры каскада ===\n'
   printf '  outbound tag: %s\n  upstream:     %s:%s\n  transport:    %s\n  security:     %s\n  SNI:          %s\n' \
@@ -174,9 +182,9 @@ PY
   fi
 
   info "Скачиваю RU geo-базы"
-  wget -q --show-progress -O "$work/geoip.dat" "$GEOIP_URL"
-  wget -q --show-progress -O "$work/geosite.dat" "$GEOSITE_URL"
-  [[ -s "$work/geoip.dat" && -s "$work/geosite.dat" ]] || die "Скачанные geo-файлы пустые."
+  wget -q --show-progress -O "$WORK_DIR/geoip.dat" "$GEOIP_URL"
+  wget -q --show-progress -O "$WORK_DIR/geosite.dat" "$GEOSITE_URL"
+  [[ -s "$WORK_DIR/geoip.dat" && -s "$WORK_DIR/geosite.dat" ]] || die "Скачанные geo-файлы пустые."
 
   if [[ "$network" == "tcp" ]]; then
     jq -n \
@@ -193,7 +201,7 @@ PY
           realitySettings:{serverName:$sni,fingerprint:$fp,publicKey:$pbk,shortId:$sid,spiderX:"/"},
           tcpSettings:{header:{type:"none"}}
         }
-      }' > "$work/outbound.json"
+      }' > "$WORK_DIR/outbound.json"
   else
     jq -n \
       --arg tag "$tag" --arg address "$address" --argjson port "$port" \
@@ -213,12 +221,12 @@ PY
             xmux:{maxConcurrency:"16-32",maxConnections:0,cMaxReuseTimes:0,hMaxRequestTimes:"600-900",hMaxReusableSecs:"1800-3000",hKeepAlivePeriod:0}
           }
         }
-      }' > "$work/outbound.json"
+      }' > "$WORK_DIR/outbound.json"
   fi
 
   # Build the candidate before touching live geo files.
   candidate="$(new_config_temp)"
-  jq --arg tag "$tag" --slurpfile cascade "$work/outbound.json" '
+  jq --arg tag "$tag" --slurpfile cascade "$WORK_DIR/outbound.json" '
     .outbounds as $old
     | ([$old[]? | select(.tag == "direct")] | first // {tag:"direct",protocol:"freedom"}) as $direct
     | ([$old[]? | select(.tag == "block")] | first // {tag:"block",protocol:"blackhole"}) as $block
@@ -257,8 +265,8 @@ PY
   [[ ! -s "$GEO_DIR/geosite.dat" ]] || cp -a "$GEO_DIR/geosite.dat" "$backup_geosite"
 
   info "Обновляю только geoip.dat и geosite.dat (остальные файлы не трогаю)"
-  install -o root -g xray -m 0644 "$work/geoip.dat" "$GEO_DIR/geoip.dat.new"
-  install -o root -g xray -m 0644 "$work/geosite.dat" "$GEO_DIR/geosite.dat.new"
+  install -o root -g xray -m 0644 "$WORK_DIR/geoip.dat" "$GEO_DIR/geoip.dat.new"
+  install -o root -g xray -m 0644 "$WORK_DIR/geosite.dat" "$GEO_DIR/geosite.dat.new"
   if ! mv -f "$GEO_DIR/geoip.dat.new" "$GEO_DIR/geoip.dat"; then
     rm -f "$candidate" "$GEO_DIR/geoip.dat.new" "$GEO_DIR/geosite.dat.new"
     die "Не удалось заменить geoip.dat; конфигурация не изменена."
