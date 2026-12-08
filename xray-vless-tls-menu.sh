@@ -13,6 +13,8 @@ CERT_FILE="/etc/xray/tls/fullchain.pem"
 KEY_FILE="/etc/xray/tls/private.key"
 ACME_BIN="/root/.acme.sh/acme.sh"
 MENU_BIN="/usr/local/bin/xray-tls-menu"
+WEB_ROOT="/var/www/framenest"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$(readlink -f "$0")")" && pwd)"
 
 info() { printf '\n[+] %s\n' "$*"; }
 warn() { printf '\n[!] %s\n' "$*" >&2; }
@@ -41,7 +43,86 @@ install_packages() {
   info "Устанавливаю необходимые системные пакеты"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
-  apt-get install -y --no-install-recommends ca-certificates curl jq iproute2 openssl qrencode
+  apt-get install -y --no-install-recommends ca-certificates curl jq iproute2 openssl qrencode nginx
+}
+
+
+configure_placeholder_site() {
+  local source_file="$SCRIPT_DIR/site/index.html"
+  local nginx_file="/etc/nginx/sites-available/framenest-placeholder"
+
+  info "Настраиваю сайт-заглушку FrameNest"
+  if [[ -f "$source_file" ]]; then
+    install -d -o root -g root -m 0755 "$WEB_ROOT"
+    install -o root -g root -m 0644 "$source_file" "$WEB_ROOT/index.html"
+  elif [[ ! -s "$WEB_ROOT/index.html" ]]; then
+    die "Не найден site/index.html. Загрузи полный репозиторий с GitHub и повтори запуск."
+  fi
+
+  cat > "$nginx_file" <<'NGINX'
+server {
+    listen 127.0.0.1:8080;
+    server_name _;
+    root /var/www/framenest;
+    index index.html;
+
+    access_log /var/log/nginx/framenest.access.log;
+    error_log  /var/log/nginx/framenest.error.log;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    location ~ /\\. {
+        deny all;
+    }
+}
+NGINX
+
+  rm -f /etc/nginx/sites-enabled/default
+  ln -sfn "$nginx_file" /etc/nginx/sites-enabled/framenest-placeholder
+  nginx -t || die "Конфигурация Nginx не прошла проверку."
+  systemctl enable --now nginx
+  systemctl reload nginx
+  curl -fsS http://127.0.0.1:8080/ -o /dev/null || die "Сайт FrameNest не отвечает на 127.0.0.1:8080."
+  info "Сайт FrameNest доступен через локальный fallback Nginx."
+}
+
+ensure_xray_fallback() {
+  local candidate
+  jq -e '.inbounds[]? | select(.protocol == "vless" and .port == 443 and .streamSettings.security == "tls")' "$CONFIG" >/dev/null \
+    || die "Не найден VLESS + TLS inbound на TCP/443."
+
+  if jq -e '
+    .inbounds[]?
+    | select(.protocol == "vless" and .port == 443)
+    | ((.settings.fallbacks // []) | any(.dest == "127.0.0.1:8080"))
+      and ((.streamSettings.tlsSettings.alpn // []) | index("http/1.1") != null)
+  ' "$CONFIG" >/dev/null; then
+    info "Xray fallback для сайта уже настроен"
+    return 0
+  fi
+
+  info "Добавляю Xray fallback на локальный сайт FrameNest"
+  candidate="$(new_config_temp)"
+  jq '
+    (.inbounds[] | select(.protocol == "vless" and .port == 443) | .settings.fallbacks) =
+      (((.inbounds[] | select(.protocol == "vless" and .port == 443) | (.settings.fallbacks // []))
+        | map(select((.name // "") != "" or (.alpn // "") != "" or (.path // "") != "")))
+        + [{"dest":"127.0.0.1:8080"}])
+    |
+    (.inbounds[] | select(.protocol == "vless" and .port == 443) | .streamSettings.tlsSettings.alpn) = ["http/1.1"]
+  ' "$CONFIG" > "$candidate"
+  apply_config "$candidate"
+}
+
+show_site_status() {
+  if curl -fsS http://127.0.0.1:8080/ -o /dev/null; then
+    printf "Сайт FrameNest: доступен через HTTPS на домене %s\n" "$(cat "$DOMAIN_FILE")"
+    printf "Локальный backend: 127.0.0.1:8080 (не открыт извне)\n"
+  else
+    warn "Сайт-заглушка недоступен. Проверь: systemctl status nginx"
+  fi
 }
 
 configure_ufw_if_active() {
@@ -231,6 +312,7 @@ menu_loop() {
 4) Показать ссылку и QR выбранного клиента
 5) Перезапустить Xray
 6) Статус Xray и TLS-сертификата
+7) Проверить сайт-заглушку FrameNest
 0) Выход
 MENU
     read -r -p "Выбери пункт: " choice
@@ -241,6 +323,7 @@ MENU
       4) select_client_link || true ;;
       5) systemctl restart xray && info "Xray перезапущен." ;;
       6) show_status ;;
+      7) show_site_status ;;
       0) exit 0 ;;
       *) warn "Неизвестный пункт меню." ;;
     esac
@@ -252,6 +335,7 @@ install_flow() {
 
   check_ubuntu
   install_packages
+  configure_placeholder_site
 
   saved_domain="$(cat "$DOMAIN_FILE" 2>/dev/null || true)"
   read -r -p "Домен для TLS [${saved_domain}]: " domain_input
@@ -288,12 +372,13 @@ install_flow() {
       inbounds: [{
         port: 443,
         protocol: "vless",
-        settings: {clients: [{id: $uuid, email: "main"}], decryption: "none"},
+        settings: {clients: [{id: $uuid, email: "main"}], decryption: "none", fallbacks: [{dest: "127.0.0.1:8080"}]},
         streamSettings: {
           network: "tcp",
           security: "tls",
           tlsSettings: {
             minVersion: "1.2",
+            alpn: ["http/1.1"],
             certificates: [{certificateFile: $cert, keyFile: $key}]
           }
         },
@@ -305,6 +390,8 @@ install_flow() {
     chmod 0640 "$candidate"
     apply_config "$candidate"
   fi
+
+  ensure_xray_fallback
 
   "$ACME_BIN" --install-cert -d "$domain" \
     --key-file "$KEY_FILE" \
@@ -328,6 +415,8 @@ install_flow() {
 
 require_root "$@"
 if [[ -s "$CONFIG" && -s "$DOMAIN_FILE" ]] && jq -e '.inbounds[]? | select(.protocol == "vless" and .port == 443)' "$CONFIG" >/dev/null 2>&1; then
+  configure_placeholder_site
+  ensure_xray_fallback
   menu_loop
 else
   install_flow
