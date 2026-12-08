@@ -147,8 +147,24 @@ install_xray_if_needed() {
     return
   fi
   info "Устанавливаю официальный Xray-core"
-  curl -fsSL "https://github.com/XTLS/Xray-install/raw/main/install-release.sh" -o /tmp/xray-install-release.sh
-  bash /tmp/xray-install-release.sh install
+  local installer="/tmp/xray-install-release.sh"
+  curl --fail --location --show-error --retry 5 --retry-all-errors \
+    --retry-delay 3 --connect-timeout 20 --max-time 300 \
+    "https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh" \
+    -o "$installer" || die "Не удалось скачать официальный установщик Xray после повторных попыток."
+
+  # The upstream installer retries curl downloads, but its default retry window
+  # is only 60 seconds. Extend it for slow/unstable VPS routes while preserving
+  # its archive checksum verification.
+  local upstream_curl retry_line
+  retry_line='  "$(type -P curl)" -q -L --retry 5 --retry-delay 10 --retry-max-time 60 "$@"'
+  if grep -Fq "$retry_line" "$installer"; then
+    sed -i 's/--retry 5 --retry-delay 10 --retry-max-time 60/--retry 10 --retry-all-errors --retry-delay 5 --retry-max-time 300 --connect-timeout 20/' "$installer"
+  else
+    die "Неизвестная версия официального установщика Xray: не найдена ожидаемая настройка повторных загрузок. Остановлено без запуска."
+  fi
+
+  bash "$installer" install || die "Официальный установщик Xray завершился с ошибкой. Повтори запуск после проверки сетевого доступа."
   [[ -x "$XRAY_BIN" ]] || die "Официальный установщик не создал $XRAY_BIN"
 }
 
