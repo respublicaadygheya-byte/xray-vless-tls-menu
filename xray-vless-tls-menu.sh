@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# One-shot Xray VLESS + TCP + TLS installer for Ubuntu.
-# No interactive management menu, VLESS URI generation, or QR codes.
-
+# Xray VLESS + TCP + TLS installer with an interactive client menu.
+# Provides VLESS URI text and QR codes for each client.
 set -Eeuo pipefail
 
 CONFIG="/usr/local/etc/xray/config.json"
@@ -13,6 +12,7 @@ DOMAIN_FILE="/etc/xray/domain"
 CERT_FILE="/etc/xray/tls/fullchain.pem"
 KEY_FILE="/etc/xray/tls/private.key"
 ACME_BIN="/root/.acme.sh/acme.sh"
+MENU_BIN="/usr/local/bin/xray-tls-menu"
 
 info() { printf '\n[+] %s\n' "$*"; }
 warn() { printf '\n[!] %s\n' "$*" >&2; }
@@ -21,7 +21,7 @@ die()  { printf '\n[ОШИБКА] %s\n' "$*" >&2; exit 1; }
 require_root() {
   if [[ "$EUID" -ne 0 ]]; then
     command -v sudo >/dev/null 2>&1 || die "Запусти скрипт от root (sudo не найден)."
-    exec sudo -E bash "$0" "$@"
+    exec sudo -E bash "$(readlink -f "$0")" "$@"
   fi
 }
 
@@ -41,7 +41,7 @@ install_packages() {
   info "Устанавливаю необходимые системные пакеты"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
-  apt-get install -y --no-install-recommends ca-certificates curl jq iproute2 openssl
+  apt-get install -y --no-install-recommends ca-certificates curl jq iproute2 openssl qrencode
 }
 
 configure_ufw_if_active() {
@@ -56,127 +56,75 @@ configure_ufw_if_active() {
 
 install_xray_if_needed() {
   if [[ -x "$XRAY_BIN" ]] && systemctl list-unit-files xray.service --no-legend 2>/dev/null | grep -q '^xray.service'; then
-    info "Xray уже установлен; повторная установка не требуется"
+    info "Xray уже установлен; использую существующую установку"
     return
   fi
-
   info "Устанавливаю официальный Xray-core"
   curl -fsSL "https://github.com/XTLS/Xray-install/raw/main/install-release.sh" -o /tmp/xray-install-release.sh
   bash /tmp/xray-install-release.sh install
   [[ -x "$XRAY_BIN" ]] || die "Официальный установщик не создал $XRAY_BIN"
 }
 
-install_acme_and_certificate() {
-  local domain="$1" email="$2"
-
+install_acme() {
   if [[ ! -x "$ACME_BIN" ]]; then
     info "Устанавливаю acme.sh"
-    curl -fsSL https://get.acme.sh | sh -s email="$email"
+    curl -fsSL https://get.acme.sh | sh -s email="$1"
   fi
   [[ -x "$ACME_BIN" ]] || die "Не удалось установить acme.sh."
-
-  info "Настраиваю Let's Encrypt и выпускаю TLS-сертификат"
   "$ACME_BIN" --set-default-ca --server letsencrypt
-  "$ACME_BIN" --issue --standalone -d "$domain"
+}
+
+install_certificate() {
+  local domain="$1" email="$2" cert_ok="no"
+
+  if [[ -s "$CERT_FILE" && -s "$KEY_FILE" ]] && openssl x509 -in "$CERT_FILE" -checkhost "$domain" -noout >/dev/null 2>&1; then
+    cert_ok="yes"
+    info "Найден действующий сертификат для $domain — повторный выпуск не требуется"
+  fi
+
+  install_acme "$email"
+
+  if [[ "$cert_ok" != "yes" ]]; then
+    port_in_use 80 && die "TCP-порт 80 занят. Освободи его для выпуска сертификата Let's Encrypt."
+    info "Выпускаю TLS-сертификат Let's Encrypt"
+    "$ACME_BIN" --issue --standalone -d "$domain"
+  fi
 
   install -d -o root -g xray -m 0750 "$DOMAIN_DIR" "$TLS_DIR"
   touch "$CERT_FILE" "$KEY_FILE"
   chown root:xray "$CERT_FILE" "$KEY_FILE"
   chmod 0640 "$CERT_FILE" "$KEY_FILE"
-
-  "$ACME_BIN" --install-cert -d "$domain" \
-    --key-file "$KEY_FILE" \
-    --fullchain-file "$CERT_FILE"
-
+  "$ACME_BIN" --install-cert -d "$domain" --key-file "$KEY_FILE" --fullchain-file "$CERT_FILE"
   chown root:xray "$CERT_FILE" "$KEY_FILE"
   chmod 0640 "$CERT_FILE" "$KEY_FILE"
 }
 
-install_flow() {
-  local domain email old_answer client_uuid tmp candidate backup=""
+new_config_temp() {
+  local base
+  base="$(mktemp "$XRAY_DIR/config.XXXXXX")"
+  mv "$base" "$base.json"
+  printf '%s.json\n' "$base"
+}
 
-  check_ubuntu
-  install_packages
+validate_config() {
+  "$XRAY_BIN" run -test -config "$1"
+}
 
-  read -r -p "Домен для TLS (например, vpn.example.com): " domain
-  domain="$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')"
-  [[ "$domain" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ && "$domain" == *.* ]] || die "Укажи корректное доменное имя, не IP-адрес."
-
-  read -r -p "Email для Let's Encrypt: " email
-  [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$ ]] || die "Укажи корректный email."
-
-  getent ahostsv4 "$domain" >/dev/null 2>&1 || die "Домен не разрешается в IPv4. Создай DNS A-запись на IP этого VPS."
-
-  for port in 80 443; do
-    if port_in_use "$port"; then
-      die "TCP-порт $port уже занят. Освободи его перед установкой."
-    fi
-  done
-
-  configure_ufw_if_active
-  install_xray_if_needed
-  getent group xray >/dev/null 2>&1 || die "После установки не найдена группа xray."
-
-  install -d -o root -g xray -m 0750 "$XRAY_DIR" "$DOMAIN_DIR" "$TLS_DIR"
-
-  if [[ -s "$CONFIG" ]]; then
-    warn "Найден существующий конфиг Xray: $CONFIG"
-    read -r -p "Заменить его конфигурацией VLESS + TLS? Текущий файл будет сохранён. [y/N] " old_answer
-    [[ "$old_answer" =~ ^[YyДд]$ ]] || die "Остановлено без изменения существующего конфига."
-  fi
-
-  install_acme_and_certificate "$domain" "$email"
-
-  client_uuid="$("$XRAY_BIN" uuid)"
-  [[ -n "$client_uuid" ]] || die "Не удалось сгенерировать UUID."
-
-  info "Создаю конфигурацию VLESS + TCP + TLS"
-  tmp="$(mktemp "$XRAY_DIR/config.XXXXXX")"
-  candidate="$tmp.json"
-  mv "$tmp" "$candidate"
-
-  jq -n --arg cert "$CERT_FILE" --arg key "$KEY_FILE" --arg uuid "$client_uuid" '{
-    log: {loglevel: "warning"},
-    inbounds: [{
-      port: 443,
-      protocol: "vless",
-      settings: {
-        clients: [{id: $uuid, email: "default"}],
-        decryption: "none"
-      },
-      streamSettings: {
-        network: "tcp",
-        security: "tls",
-        tlsSettings: {
-          minVersion: "1.2",
-          certificates: [{certificateFile: $cert, keyFile: $key}]
-        }
-      },
-      sniffing: {enabled: true, destOverride: ["http", "tls"]}
-    }],
-    outbounds: [{protocol: "freedom", tag: "direct"}]
-  }' > "$candidate"
-
-  chown root:xray "$candidate"
-  chmod 0640 "$candidate"
-
-  # Xray detects the config format from the .json suffix. Keep that suffix
-  # on the temporary file so the validation step can parse it correctly.
-  if ! "$XRAY_BIN" run -test -config "$candidate"; then
+apply_config() {
+  local candidate="$1" backup=""
+  validate_config "$candidate" || {
     rm -f "$candidate"
     die "Проверка конфигурации Xray не пройдена. Текущий конфиг оставлен без изменений."
-  fi
+  }
 
   if [[ -s "$CONFIG" ]]; then
     backup="$CONFIG.backup.$(date -u +%Y%m%dT%H%M%SZ)"
     cp -a "$CONFIG" "$backup"
   fi
+  chown root:xray "$candidate"
+  chmod 0640 "$candidate"
   mv -f "$candidate" "$CONFIG"
-  chown root:xray "$CONFIG"
-  chmod 0640 "$CONFIG"
 
-  info "Запускаю Xray"
-  systemctl enable xray
   if ! systemctl restart xray; then
     warn "Xray не запустился с новой конфигурацией."
     if [[ -n "$backup" && -s "$backup" ]]; then
@@ -186,34 +134,201 @@ install_flow() {
     fi
     die "Посмотри журнал: journalctl -u xray -n 80 --no-pager"
   fi
-  systemctl is-active --quiet xray || die "Xray не активен. Посмотри: journalctl -u xray -n 80 --no-pager"
+  systemctl is-active --quiet xray || die "Xray не активен. Посмотри journalctl -u xray -n 80 --no-pager"
+  [[ -n "$backup" ]] && info "Резервная копия конфига: $backup" || true
+}
 
-  printf '%s\n' "$domain" > "$DOMAIN_FILE"
-  chown root:xray "$DOMAIN_FILE"
-  chmod 0640 "$DOMAIN_FILE"
+make_link() {
+  local uuid="$1" name="$2" domain
+  domain="$(cat "$DOMAIN_FILE")"
+  printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&type=tcp#%s\n' "$uuid" "$domain" "$domain" "$name"
+}
 
-  # Register the renewal hook after Xray is running. acme.sh renews the
-  # certificate automatically and restarts Xray after a successful renewal.
+show_client() {
+  local name="$1" uuid link
+  uuid="$(jq -er --arg name "$name" '.inbounds[0].settings.clients[] | select(.email == $name) | .id' "$CONFIG")" \
+    || { warn "Клиент '$name' не найден."; return 1; }
+  link="$(make_link "$uuid" "$name")"
+  printf '\nКлиент: %s\nUUID: %s\n' "$name" "$uuid"
+  printf '\nСсылка для копирования / отправки в ЛС:\n%s\n' "$link"
+  printf '\nQR-код:\n'
+  qrencode -t UTF8 "$link"
+}
+
+list_clients() {
+  local count
+  count="$(jq '.inbounds[0].settings.clients | length' "$CONFIG")"
+  [[ "$count" -gt 0 ]] || { echo "Клиентов пока нет."; return 0; }
+  printf '\n%-4s %-24s %s\n' "№" "ИМЯ" "UUID"
+  printf '%-4s %-24s %s\n' "---" "------------------------" "------------------------------------"
+  jq -r '.inbounds[0].settings.clients | to_entries[] | "\(.key + 1)\t\(.value.email // "client")\t\(.value.id)"' "$CONFIG" |
+    while IFS=$'\t' read -r n name uuid; do
+      printf '%-4s %-24s %s\n' "$n" "$name" "$uuid"
+    done
+}
+
+add_client() {
+  local name candidate
+  read -r -p "Имя клиента (латиница, цифры, . _ -): " name
+  [[ "$name" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || { warn "Недопустимое имя."; return 1; }
+  if jq -e --arg name "$name" '.inbounds[0].settings.clients[]? | select(.email == $name)' "$CONFIG" >/dev/null; then
+    warn "Клиент с таким именем уже существует."
+    return 1
+  fi
+  candidate="$(new_config_temp)"
+  jq --arg id "$("$XRAY_BIN" uuid)" --arg name "$name" \
+    '.inbounds[0].settings.clients += [{"id":$id,"email":$name}]' "$CONFIG" > "$candidate"
+  apply_config "$candidate"
+  show_client "$name"
+}
+
+delete_client() {
+  local name candidate
+  list_clients
+  read -r -p "Имя клиента для удаления (0 — отмена): " name
+  [[ "$name" == "0" ]] && return 0
+  [[ "$name" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || { warn "Недопустимое имя."; return 1; }
+  jq -e --arg name "$name" '.inbounds[0].settings.clients[]? | select(.email == $name)' "$CONFIG" >/dev/null \
+    || { warn "Клиент '$name' не найден."; return 1; }
+  candidate="$(new_config_temp)"
+  jq --arg name "$name" 'del(.inbounds[0].settings.clients[] | select(.email == $name))' "$CONFIG" > "$candidate"
+  apply_config "$candidate"
+  info "Клиент '$name' удалён."
+}
+
+select_client_link() {
+  local name
+  list_clients
+  read -r -p "Имя клиента для показа ссылки и QR: " name
+  [[ "$name" =~ ^[A-Za-z0-9._-]{1,32}$ ]] || { warn "Недопустимое имя."; return 1; }
+  show_client "$name"
+}
+
+show_status() {
+  echo
+  systemctl --no-pager --full status xray || true
+  echo
+  echo "Слушающие TCP-порты:"
+  ss -lntp 2>/dev/null | awk 'NR == 1 || $4 ~ /:443$/'
+  echo
+  echo "Сертификат:"
+  if [[ -s "$CERT_FILE" ]]; then
+    openssl x509 -in "$CERT_FILE" -noout -subject -enddate 2>/dev/null || true
+  else
+    echo "Сертификат не найден."
+  fi
+}
+
+menu_loop() {
+  [[ -s "$CONFIG" && -s "$DOMAIN_FILE" ]] || die "Установка не завершена. Запусти установщик."
+  while true; do
+    printf '\n========== Xray VLESS + TLS ==========\n'
+    printf 'Сервер: %s | Порт: 443/TCP\n' "$(cat "$DOMAIN_FILE")"
+    cat <<'MENU'
+1) Добавить клиента (UUID + VLESS-ссылка + QR)
+2) Показать список клиентов
+3) Удалить клиента
+4) Показать ссылку и QR выбранного клиента
+5) Перезапустить Xray
+6) Статус Xray и TLS-сертификата
+0) Выход
+MENU
+    read -r -p "Выбери пункт: " choice
+    case "$choice" in
+      1) add_client || true ;;
+      2) list_clients ;;
+      3) delete_client || true ;;
+      4) select_client_link || true ;;
+      5) systemctl restart xray && info "Xray перезапущен." ;;
+      6) show_status ;;
+      0) exit 0 ;;
+      *) warn "Неизвестный пункт меню." ;;
+    esac
+  done
+}
+
+install_flow() {
+  local saved_domain domain_input domain email old_answer client_uuid candidate
+
+  check_ubuntu
+  install_packages
+
+  saved_domain="$(cat "$DOMAIN_FILE" 2>/dev/null || true)"
+  read -r -p "Домен для TLS [${saved_domain}]: " domain_input
+  domain="${domain_input:-$saved_domain}"
+  domain="$(printf '%s' "$domain" | tr '[:upper:]' '[:lower:]')"
+  [[ "$domain" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9]$ && "$domain" == *.* ]] || die "Укажи корректное доменное имя, не IP-адрес."
+
+  read -r -p "Email для Let's Encrypt: " email
+  [[ "$email" =~ ^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$ ]] || die "Укажи корректный email."
+  getent ahostsv4 "$domain" >/dev/null 2>&1 || die "Домен не разрешается в IPv4. Проверь DNS A-запись."
+
+  port_in_use 443 && die "TCP-порт 443 занят. Освободи его перед установкой."
+  configure_ufw_if_active
+  install_xray_if_needed
+  getent group xray >/dev/null 2>&1 || die "После установки не найдена группа xray."
+  install -d -o root -g xray -m 0750 "$XRAY_DIR" "$DOMAIN_DIR" "$TLS_DIR"
+
+  if [[ -s "$CONFIG" ]] && ! jq -e '.inbounds[]? | select(.protocol == "vless" and .port == 443)' "$CONFIG" >/dev/null 2>&1; then
+    warn "Найден существующий конфиг Xray, не похожий на VLESS + TLS."
+    read -r -p "Заменить его? Перед заменой будет создана резервная копия. [y/N] " old_answer
+    [[ "$old_answer" =~ ^[YyДд]$ ]] || die "Остановлено без изменения существующего конфига."
+  fi
+
+  install_certificate "$domain" "$email"
+
+  if jq -e '.inbounds[]? | select(.protocol == "vless" and .port == 443)' "$CONFIG" >/dev/null 2>&1; then
+    client_uuid="$(jq -r '.inbounds[] | select(.protocol == "vless" and .port == 443) | .settings.clients[0].id' "$CONFIG")"
+    [[ -n "$client_uuid" && "$client_uuid" != "null" ]] || client_uuid="$("$XRAY_BIN" uuid)"
+  else
+    client_uuid="$("$XRAY_BIN" uuid)"
+    candidate="$(new_config_temp)"
+    jq -n --arg cert "$CERT_FILE" --arg key "$KEY_FILE" --arg uuid "$client_uuid" '{
+      log: {loglevel: "warning"},
+      inbounds: [{
+        port: 443,
+        protocol: "vless",
+        settings: {clients: [{id: $uuid, email: "main"}], decryption: "none"},
+        streamSettings: {
+          network: "tcp",
+          security: "tls",
+          tlsSettings: {
+            minVersion: "1.2",
+            certificates: [{certificateFile: $cert, keyFile: $key}]
+          }
+        },
+        sniffing: {enabled: true, destOverride: ["http", "tls"]}
+      }],
+      outbounds: [{protocol: "freedom", tag: "direct"}]
+    }' > "$candidate"
+    chown root:xray "$candidate"
+    chmod 0640 "$candidate"
+    apply_config "$candidate"
+  fi
+
   "$ACME_BIN" --install-cert -d "$domain" \
     --key-file "$KEY_FILE" \
     --fullchain-file "$CERT_FILE" \
     --reloadcmd "chown root:xray '$CERT_FILE' '$KEY_FILE' && chmod 0640 '$CERT_FILE' '$KEY_FILE' && systemctl restart xray"
-
   chown root:xray "$CERT_FILE" "$KEY_FILE"
   chmod 0640 "$CERT_FILE" "$KEY_FILE"
+  printf '%s\n' "$domain" > "$DOMAIN_FILE"
+  chown root:xray "$DOMAIN_FILE"
+  chmod 0640 "$DOMAIN_FILE"
 
-  printf '\n==============================================\n'
-  printf 'Установка завершена.\n'
-  printf 'Сервер: %s\n' "$domain"
-  printf 'Порт: 443/TCP\n'
-  printf 'Протокол: VLESS\n'
-  printf 'Транспорт: TCP\n'
-  printf 'Защита: TLS\n'
-  printf 'UUID: %s\n' "$client_uuid"
-  printf '\nМеню управления, VLESS-ссылки и QR-коды не создаются.\n'
-  printf 'Убедись, что TCP 80 и 443 разрешены также во внешнем firewall провайдера.\n'
-  printf '==============================================\n'
+  install -o root -g root -m 0750 "$(readlink -f "$0")" "$MENU_BIN"
+  systemctl enable xray
+  systemctl restart xray
+  systemctl is-active --quiet xray || die "Xray не запущен. Диагностика: journalctl -u xray -n 80 --no-pager"
+
+  info "Установка завершена"
+  show_client "main" || true
+  menu_loop
 }
 
 require_root "$@"
-install_flow
+if [[ -s "$CONFIG" && -s "$DOMAIN_FILE" ]] && jq -e '.inbounds[]? | select(.protocol == "vless" and .port == 443)' "$CONFIG" >/dev/null 2>&1; then
+  menu_loop
+else
+  install_flow
+fi
