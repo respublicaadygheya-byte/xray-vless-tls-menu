@@ -46,7 +46,7 @@ install_packages() {
   info "Устанавливаю необходимые системные пакеты"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
-  apt-get install -y --no-install-recommends ca-certificates curl jq iproute2 openssl qrencode nginx
+  apt-get install -y --no-install-recommends ca-certificates curl git jq iproute2 openssl qrencode nginx
 }
 
 
@@ -170,8 +170,35 @@ install_xray_if_needed() {
 
 install_acme() {
   if [[ ! -x "$ACME_BIN" ]]; then
-    info "Устанавливаю acme.sh"
-    curl -fsSL https://get.acme.sh | sh -s email="$1"
+    local work_dir attempt installed="no"
+    info "Устанавливаю acme.sh из официального GitHub-репозитория"
+    work_dir="$(mktemp -d /tmp/acme-sh-install.XXXXXX)"
+
+    # Use the upstream-supported Git installation path instead of piping
+    # get.acme.sh through curl. Retry transient GitHub TLS/network failures.
+    for attempt in 1 2 3; do
+      rm -rf "$work_dir/source"
+      if timeout 300 git -c http.version=HTTP/1.1 \
+        -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 \
+        clone --depth 1 --single-branch \
+        https://github.com/acmesh-official/acme.sh.git "$work_dir/source"; then
+        installed="yes"
+        break
+      fi
+      warn "Не удалось скачать acme.sh (попытка $attempt/3)."
+      sleep 3
+    done
+
+    if [[ "$installed" != "yes" ]]; then
+      rm -rf "$work_dir"
+      die "Не удалось получить acme.sh из официального GitHub-репозитория после трёх попыток."
+    fi
+
+    if ! bash "$work_dir/source/acme.sh" --install -m "$1"; then
+      rm -rf "$work_dir"
+      die "Установка acme.sh завершилась с ошибкой."
+    fi
+    rm -rf "$work_dir"
   fi
   [[ -x "$ACME_BIN" ]] || die "Не удалось установить acme.sh."
   "$ACME_BIN" --set-default-ca --server letsencrypt
