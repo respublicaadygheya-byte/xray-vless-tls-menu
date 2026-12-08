@@ -156,7 +156,7 @@ install_xray_if_needed() {
   # The upstream installer retries curl downloads, but its default retry window
   # is only 60 seconds. Extend it for slow/unstable VPS routes while preserving
   # its archive checksum verification.
-  local upstream_curl retry_line
+  local retry_line
   retry_line='  "$(type -P curl)" -q -L --retry 5 --retry-delay 10 --retry-max-time 60 "$@"'
   if grep -Fq "$retry_line" "$installer"; then
     sed -i 's/--retry 5 --retry-delay 10 --retry-max-time 60/--retry 10 --retry-all-errors --retry-delay 5 --retry-max-time 300 --connect-timeout 20/' "$installer"
