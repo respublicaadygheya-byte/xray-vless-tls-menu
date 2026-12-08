@@ -48,11 +48,11 @@
 
 ### 2. Скачай проект и запусти установщик
 
-На чистой Ubuntu 22.04 или 24.04 выполни:
+На чистой Ubuntu 22.04 или 24.04 выполни команды из-под пользователя `root`:
 
 ```bash
-sudo apt update
-sudo apt install -y git
+apt update
+apt install -y git
 git clone https://github.com/respublicaadygheya-byte/xray-vless-tls-menu.git
 cd xray-vless-tls-menu
 sudo bash ./xray-vless-tls-menu.sh
