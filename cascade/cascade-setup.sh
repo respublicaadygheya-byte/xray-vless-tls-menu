@@ -10,8 +10,8 @@ CONFIG="/usr/local/etc/xray/config.json"
 XRAY_BIN="/usr/local/bin/xray"
 GEO_DIR="/usr/local/share/xray"
 BACKUP_DIR="/usr/local/etc/xray/backups"
-GEOIP_URL="https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geoip.dat"
-GEOSITE_URL="https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat"
+GEOIP_URL="https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geoip.dat"
+GEOSITE_URL="https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geosite.dat"
 
 WORK_DIR=""
 cleanup() {
@@ -26,6 +26,21 @@ info() { printf '\n[+] %s\n' "$*"; }
 warn() { printf '\n[!] %s\n' "$*" >&2; }
 die() { printf '\n[ОШИБКА] %s\n' "$*" >&2; exit 1; }
 
+download_geo_file() {
+  local name="$1" url="$2" target="$3" size
+  info "Скачиваю $name (тайм-аут одной попытки — 180 секунд, одна повторная попытка)"
+  if ! curl --fail --location --show-error --progress-bar \
+    --connect-timeout 20 --max-time 180 \
+    --retry 1 --retry-all-errors --retry-delay 3 --retry-max-time 240 \
+    --output "$target" "$url"; then
+    rm -f "$target"
+    die "Не удалось скачать $name за отведённое время. Проверь доступ к raw.githubusercontent.com; повтори пункт 8 позже."
+  fi
+  [[ -s "$target" ]] || die "$name скачан пустым."
+  size="$(stat -c '%s' "$target")"
+  printf '[+] Получен %s: %s байт\n' "$name" "$size"
+}
+
 require_root() {
   [[ "$EUID" -eq 0 ]] || die "Запусти пункт меню через sudo."
 }
@@ -34,7 +49,7 @@ ensure_dependencies() {
   local missing=()
   command -v jq >/dev/null 2>&1 || missing+=(jq)
   command -v python3 >/dev/null 2>&1 || missing+=(python3)
-  command -v wget >/dev/null 2>&1 || missing+=(wget)
+  command -v curl >/dev/null 2>&1 || missing+=(curl)
   if ((${#missing[@]})); then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
@@ -182,8 +197,8 @@ PY
   fi
 
   info "Скачиваю RU geo-базы"
-  wget -q --show-progress -O "$WORK_DIR/geoip.dat" "$GEOIP_URL"
-  wget -q --show-progress -O "$WORK_DIR/geosite.dat" "$GEOSITE_URL"
+  download_geo_file "geoip.dat" "$GEOIP_URL" "$WORK_DIR/geoip.dat"
+  download_geo_file "geosite.dat" "$GEOSITE_URL" "$WORK_DIR/geosite.dat"
   [[ -s "$WORK_DIR/geoip.dat" && -s "$WORK_DIR/geosite.dat" ]] || die "Скачанные geo-файлы пустые."
 
   if [[ "$network" == "tcp" ]]; then
