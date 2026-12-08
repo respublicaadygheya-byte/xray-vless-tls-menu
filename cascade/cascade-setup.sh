@@ -247,9 +247,9 @@ PY
             outboundTag:"direct",
             domain:[
               "ext:geosite.dat:ru-available-only-inside",
-              "regexp:.*\\\\.ru$",
-              "regexp:.*\\\\.su$",
-              "regexp:.*\\\\.xn--p1ai$"
+              "regexp:.*\\.ru$",
+              "regexp:.*\\.su$",
+              "regexp:.*\\.xn--p1ai$"
             ]
           },
           {type:"field",outboundTag:"direct",ip:["ext:geoip.dat:ru"]},
