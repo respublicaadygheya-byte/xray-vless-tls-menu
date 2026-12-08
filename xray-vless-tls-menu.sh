@@ -15,6 +15,9 @@ ACME_BIN="/root/.acme.sh/acme.sh"
 MENU_BIN="/usr/local/bin/xray-tls-menu"
 WEB_ROOT="/var/www/framenest"
 SCRIPT_DIR="$(cd -- "$(dirname -- "$(readlink -f "$0")")" && pwd)"
+CASCADE_LIB="/usr/local/lib/xray-tls-menu"
+CASCADE_SETUP="$CASCADE_LIB/cascade-setup.sh"
+CASCADE_GEO_UPDATE="$CASCADE_LIB/renew-geo.sh"
 
 info() { printf '\n[+] %s\n' "$*"; }
 warn() { printf '\n[!] %s\n' "$*" >&2; }
@@ -303,6 +306,39 @@ show_status() {
   fi
 }
 
+
+install_menu_modules() {
+  install -d -o root -g root -m 0755 "$CASCADE_LIB"
+
+  if [[ -f "$SCRIPT_DIR/cascade/cascade-setup.sh" ]]; then
+    install -o root -g root -m 0750 "$SCRIPT_DIR/cascade/cascade-setup.sh" "$CASCADE_SETUP"
+  elif [[ ! -x "$CASCADE_SETUP" ]]; then
+    warn "Модуль каскада не найден. Обнови репозиторий и запусти установщик из его каталога."
+  fi
+
+  if [[ -f "$SCRIPT_DIR/cascade/renew-geo.sh" ]]; then
+    install -o root -g root -m 0750 "$SCRIPT_DIR/cascade/renew-geo.sh" "$CASCADE_GEO_UPDATE"
+  elif [[ ! -x "$CASCADE_GEO_UPDATE" ]]; then
+    warn "Модуль обновления geo-файлов пока не установлен."
+  fi
+}
+
+run_cascade_setup() {
+  if [[ ! -x "$CASCADE_SETUP" ]]; then
+    warn "Модуль каскада не найден. Выполни git pull и sudo bash xray-vless-tls-menu.sh из каталога репозитория."
+    return 1
+  fi
+  bash "$CASCADE_SETUP" || warn "Настройка каскада завершилась с ошибкой; проверь сообщения выше."
+}
+
+run_geo_update() {
+  if [[ ! -x "$CASCADE_GEO_UPDATE" ]]; then
+    warn "Модуль обновления geo-файлов не найден. Обнови установщик из GitHub."
+    return 1
+  fi
+  bash "$CASCADE_GEO_UPDATE" || warn "Обновление geo-файлов завершилось с ошибкой; проверь сообщения выше."
+}
+
 menu_loop() {
   [[ -s "$CONFIG" && -s "$DOMAIN_FILE" ]] || die "Установка не завершена. Запусти установщик."
   while true; do
@@ -316,6 +352,8 @@ menu_loop() {
 5) Перезапустить Xray
 6) Статус Xray и TLS-сертификата
 7) Проверить сайт-заглушку FrameNest
+8) Настроить каскад через VLESS + REALITY
+9) Обновить RU geo-файлы
 0) Выход
 MENU
     read -r -p "Выбери пункт: " choice
@@ -327,6 +365,8 @@ MENU
       5) systemctl restart xray && info "Xray перезапущен." ;;
       6) show_status ;;
       7) show_site_status ;;
+      8) run_cascade_setup || true ;;
+      9) run_geo_update || true ;;
       0) exit 0 ;;
       *) warn "Неизвестный пункт меню." ;;
     esac
@@ -339,6 +379,7 @@ install_flow() {
   check_ubuntu
   install_packages
   configure_placeholder_site
+  install_menu_modules
 
   saved_domain="$(cat "$DOMAIN_FILE" 2>/dev/null || true)"
   read -r -p "Домен для TLS [${saved_domain}]: " domain_input
@@ -420,6 +461,7 @@ require_root "$@"
 if [[ -s "$CONFIG" && -s "$DOMAIN_FILE" ]] && jq -e '.inbounds[]? | select(.protocol == "vless" and .port == 443)' "$CONFIG" >/dev/null 2>&1; then
   configure_placeholder_site
   ensure_xray_fallback
+  install_menu_modules
   menu_loop
 else
   install_flow
