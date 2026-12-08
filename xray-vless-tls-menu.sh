@@ -93,7 +93,7 @@ install_acme_and_certificate() {
 }
 
 install_flow() {
-  local domain email old_answer client_uuid tmp candidate backup
+  local domain email old_answer client_uuid tmp candidate backup=""
 
   check_ubuntu
   install_packages
