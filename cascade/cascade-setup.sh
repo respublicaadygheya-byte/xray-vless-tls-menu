@@ -216,20 +216,7 @@ PY
       }' > "$work/outbound.json"
   fi
 
-  backup_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-  backup_config="$BACKUP_DIR/config.json.cascade.$backup_stamp"
-  backup_geoip="$BACKUP_DIR/geoip.dat.cascade.$backup_stamp"
-  backup_geosite="$BACKUP_DIR/geosite.dat.cascade.$backup_stamp"
-  cp -a "$CONFIG" "$backup_config"
-  [[ ! -s "$GEO_DIR/geoip.dat" ]] || cp -a "$GEO_DIR/geoip.dat" "$backup_geoip"
-  [[ ! -s "$GEO_DIR/geosite.dat" ]] || cp -a "$GEO_DIR/geosite.dat" "$backup_geosite"
-
-  info "Обновляю только geoip.dat и geosite.dat (остальные файлы не трогаю)"
-  install -o root -g xray -m 0644 "$work/geoip.dat" "$GEO_DIR/geoip.dat.new"
-  install -o root -g xray -m 0644 "$work/geosite.dat" "$GEO_DIR/geosite.dat.new"
-  mv -f "$GEO_DIR/geoip.dat.new" "$GEO_DIR/geoip.dat"
-  mv -f "$GEO_DIR/geosite.dat.new" "$GEO_DIR/geosite.dat"
-
+  # Build the candidate before touching live geo files.
   candidate="$(new_config_temp)"
   jq --arg tag "$tag" --slurpfile cascade "$work/outbound.json" '
     .outbounds as $old
@@ -260,6 +247,28 @@ PY
   ' "$CONFIG" > "$candidate"
   chown root:xray "$candidate"
   chmod 0640 "$candidate"
+
+  backup_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  backup_config="$BACKUP_DIR/config.json.cascade.$backup_stamp"
+  backup_geoip="$BACKUP_DIR/geoip.dat.cascade.$backup_stamp"
+  backup_geosite="$BACKUP_DIR/geosite.dat.cascade.$backup_stamp"
+  cp -a "$CONFIG" "$backup_config"
+  [[ ! -s "$GEO_DIR/geoip.dat" ]] || cp -a "$GEO_DIR/geoip.dat" "$backup_geoip"
+  [[ ! -s "$GEO_DIR/geosite.dat" ]] || cp -a "$GEO_DIR/geosite.dat" "$backup_geosite"
+
+  info "Обновляю только geoip.dat и geosite.dat (остальные файлы не трогаю)"
+  install -o root -g xray -m 0644 "$work/geoip.dat" "$GEO_DIR/geoip.dat.new"
+  install -o root -g xray -m 0644 "$work/geosite.dat" "$GEO_DIR/geosite.dat.new"
+  if ! mv -f "$GEO_DIR/geoip.dat.new" "$GEO_DIR/geoip.dat"; then
+    rm -f "$candidate" "$GEO_DIR/geoip.dat.new" "$GEO_DIR/geosite.dat.new"
+    die "Не удалось заменить geoip.dat; конфигурация не изменена."
+  fi
+  if ! mv -f "$GEO_DIR/geosite.dat.new" "$GEO_DIR/geosite.dat"; then
+    restore_geo_file geoip.dat "$backup_geoip"
+    restore_geo_file geosite.dat "$backup_geosite"
+    rm -f "$candidate" "$GEO_DIR/geosite.dat.new"
+    die "Не удалось заменить geosite.dat; прежние geo-файлы восстановлены."
+  fi
 
   info "Проверяю новый конфиг Xray"
   if ! "$XRAY_BIN" run -test -config "$candidate"; then
