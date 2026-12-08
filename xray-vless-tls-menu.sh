@@ -194,7 +194,9 @@ install_acme() {
       die "Не удалось получить acme.sh из официального GitHub-репозитория после трёх попыток."
     fi
 
-    if ! bash "$work_dir/source/acme.sh" --install -m "$1"; then
+    # acme.sh copies its entry script and hook folders by relative path,
+    # so installation must run with the cloned repository as the working dir.
+    if ! (cd "$work_dir/source" && bash ./acme.sh --install -m "$1"); then
       rm -rf "$work_dir"
       die "Установка acme.sh завершилась с ошибкой."
     fi
