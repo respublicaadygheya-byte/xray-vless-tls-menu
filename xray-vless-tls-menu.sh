@@ -307,6 +307,15 @@ show_status() {
 }
 
 
+install_menu_binary() {
+  local source_file
+  source_file="$(readlink -f "$0")"
+  if [[ "$source_file" != "$MENU_BIN" ]]; then
+    install -o root -g root -m 0750 "$source_file" "$MENU_BIN"
+    info "Обновлён файл меню: $MENU_BIN"
+  fi
+}
+
 install_menu_modules() {
   install -d -o root -g root -m 0755 "$CASCADE_LIB"
 
@@ -447,7 +456,7 @@ install_flow() {
   chown root:xray "$DOMAIN_FILE"
   chmod 0640 "$DOMAIN_FILE"
 
-  install -o root -g root -m 0750 "$(readlink -f "$0")" "$MENU_BIN"
+  install_menu_binary
   systemctl enable xray
   systemctl restart xray
   systemctl is-active --quiet xray || die "Xray не запущен. Диагностика: journalctl -u xray -n 80 --no-pager"
@@ -462,6 +471,7 @@ if [[ -s "$CONFIG" && -s "$DOMAIN_FILE" ]] && jq -e '.inbounds[]? | select(.prot
   configure_placeholder_site
   ensure_xray_fallback
   install_menu_modules
+  install_menu_binary
   menu_loop
 else
   install_flow
