@@ -278,7 +278,12 @@ PY
     die "Xray отклонил конфигурацию. Исходный config.json сохранён, geo-файлы восстановлены."
   fi
 
-  mv -f "$candidate" "$CONFIG"
+  if ! mv -f "$candidate" "$CONFIG"; then
+    restore_geo_file geoip.dat "$backup_geoip"
+    restore_geo_file geosite.dat "$backup_geosite"
+    rm -f "$candidate"
+    die "Не удалось применить config.json; прежние geo-файлы восстановлены."
+  fi
   chown root:xray "$CONFIG"
   chmod 0640 "$CONFIG"
 
