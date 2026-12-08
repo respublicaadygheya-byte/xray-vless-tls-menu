@@ -44,8 +44,16 @@ restore_file() {
 
 install -o root -g xray -m 0644 "$work/geoip.dat" "$GEO_DIR/geoip.dat.new"
 install -o root -g xray -m 0644 "$work/geosite.dat" "$GEO_DIR/geosite.dat.new"
-mv -f "$GEO_DIR/geoip.dat.new" "$GEO_DIR/geoip.dat"
-mv -f "$GEO_DIR/geosite.dat.new" "$GEO_DIR/geosite.dat"
+if ! mv -f "$GEO_DIR/geoip.dat.new" "$GEO_DIR/geoip.dat"; then
+  rm -f "$GEO_DIR/geoip.dat.new" "$GEO_DIR/geosite.dat.new"
+  die "Не удалось заменить geoip.dat; текущие файлы не изменены."
+fi
+if ! mv -f "$GEO_DIR/geosite.dat.new" "$GEO_DIR/geosite.dat"; then
+  restore_file geoip.dat "$backup_geoip"
+  restore_file geosite.dat "$backup_geosite"
+  rm -f "$GEO_DIR/geosite.dat.new"
+  die "Не удалось заменить geosite.dat; прежние geo-файлы восстановлены."
+fi
 
 info "Проверяю текущую конфигурацию Xray с новыми geo-файлами"
 if ! "$XRAY_BIN" run -test -config "$CONFIG"; then
