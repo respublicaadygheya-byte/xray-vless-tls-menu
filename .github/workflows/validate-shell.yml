@@ -20,3 +20,15 @@ jobs:
             echo "Checking $file"
             bash -n "$file"
           done < <(find . -type f -name '*.sh' -print0)
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+      - name: Analyze shell scripts with ShellCheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            echo "ShellCheck: $file"
+            shellcheck --severity=warning "$file"
+          done < <(find . -type f -name '*.sh' -print0)
