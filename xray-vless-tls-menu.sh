@@ -52,6 +52,11 @@ configure_placeholder_site() {
   local nginx_file="/etc/nginx/sites-available/framenest-placeholder"
 
   info "Настраиваю сайт-заглушку FrameNest"
+  if ! command -v nginx >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends nginx
+  fi
   if [[ -f "$source_file" ]]; then
     install -d -o root -g root -m 0755 "$WEB_ROOT"
     install -o root -g root -m 0644 "$source_file" "$WEB_ROOT/index.html"
@@ -73,9 +78,7 @@ server {
         try_files $uri $uri/ =404;
     }
 
-    location ~ /\\. {
-        deny all;
-    }
+
 }
 NGINX
 
