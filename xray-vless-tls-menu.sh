@@ -22,22 +22,22 @@ warn() { printf '\n[!] %s\n' "$*" >&2; }
 die()  { printf '\n[ОШИБКА] %s\n' "$*" >&2; exit 1; }
 
 require_root() {
-  if [[ \${EUID} -ne 0 ]]; then
+  if [[ ${EUID} -ne 0 ]]; then
     command -v sudo >/dev/null 2>&1 || die "Запусти скрипт от root (sudo не найден)."
-    exec sudo -E bash "$(readlink -f "\${BASH_SOURCE[0]}")" "$@"
+    exec sudo -E bash "$(readlink -f "${BASH_SOURCE[0]}")" "$@"
   fi
 }
 
 port_in_use() {
   local port="$1"
-  ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq ":\${port}$"
+  ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq ":${port}$"
 }
 
 check_ubuntu() {
   [[ -r /etc/os-release ]] || die "Не найден /etc/os-release."
   # shellcheck disable=SC1091
   . /etc/os-release
-  [[ "\${ID:-}" == "ubuntu" ]] || die "Этот скрипт рассчитан на Ubuntu. Обнаружено: \${PRETTY_NAME:-неизвестно}."
+  [[ "${ID:-}" == "ubuntu" ]] || die "Этот скрипт рассчитан на Ubuntu. Обнаружено: ${PRETTY_NAME:-неизвестно}."
 }
 
 install_packages() {
@@ -70,7 +70,7 @@ backup_and_apply_config() {
     die "Проверка конфигурации Xray не пройдена. Текущий конфиг оставлен без изменений."
   }
 
-  backup="\${CONFIG}.bak.$(date -u +%Y%m%dT%H%M%SZ).$$"
+  backup="${CONFIG}.bak.$(date -u +%Y%m%dT%H%M%SZ).$$"
   cp -a "$CONFIG" "$backup"
   chown root:xray "$candidate"
   chmod 0640 "$candidate"
@@ -117,7 +117,7 @@ add_user() {
   fi
 
   uuid="$("$XRAY_BIN" uuid)"
-  candidate="$(mktemp "\${XRAY_DIR}/config.json.tmp.XXXXXX")"
+  candidate="$(mktemp "${XRAY_DIR}/config.json.tmp.XXXXXX")"
   jq --arg id "$uuid" --arg name "$name" \
     '.inbounds[0].settings.clients += [{"id":$id,"email":$name}]' \
     "$CONFIG" > "$candidate"
@@ -141,7 +141,7 @@ delete_user() {
   [[ "$number" -eq 0 ]] && return 0
   (( number >= 1 && number <= count )) || { warn "Нет такого номера."; return 1; }
   index=$((number - 1))
-  candidate="$(mktemp "\${XRAY_DIR}/config.json.tmp.XXXXXX")"
+  candidate="$(mktemp "${XRAY_DIR}/config.json.tmp.XXXXXX")"
   jq --argjson index "$index" 'del(.inbounds[0].settings.clients[$index])' "$CONFIG" > "$candidate"
   backup_and_apply_config "$candidate"
   info "Клиент удалён. Его UUID больше не принимается сервером."
@@ -214,7 +214,7 @@ install_flow() {
 
   check_ubuntu
   read -r -p "Домен для TLS (например, vpn.example.com): " domain
-  domain="\${domain,,}"
+  domain="${domain,,}"
   [[ "$domain" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && "$domain" == *.* ]] || die "Укажи корректное доменное имя, не IP-адрес."
   read -r -p "Email для уведомлений Let's Encrypt: " email
   [[ "$email" == *@*.* ]] || die "Укажи корректный email."
@@ -267,7 +267,7 @@ install_flow() {
 
   info "Создаю конфигурацию VLESS + TCP + TLS"
   install -d -o root -g xray -m 0750 "$XRAY_DIR"
-  candidate="$(mktemp "\${XRAY_DIR}/config.json.tmp.XXXXXX")"
+  candidate="$(mktemp "${XRAY_DIR}/config.json.tmp.XXXXXX")"
   jq -n --arg cert "$CERT_FILE" --arg key "$KEY_FILE" '{
     log: {loglevel: "warning"},
     inbounds: [{
@@ -294,7 +294,7 @@ install_flow() {
     die "Xray не принял новую конфигурацию. Существующий конфиг не изменён."
   }
   if [[ -s "$CONFIG" ]]; then
-    cp -a "$CONFIG" "\${CONFIG}.bak.$(date -u +%Y%m%dT%H%M%SZ).$$"
+    cp -a "$CONFIG" "${CONFIG}.bak.$(date -u +%Y%m%dT%H%M%SZ).$$"
   fi
   mv -f "$candidate" "$CONFIG"
 
@@ -313,13 +313,13 @@ install_flow() {
 
   # Keep a root-owned copy so the management menu is available after SSH reconnects.
   local script_path
-  script_path="$(readlink -f "\${BASH_SOURCE[0]}")"
+  script_path="$(readlink -f "${BASH_SOURCE[0]}")"
   install -o root -g root -m 0750 "$script_path" "$MENU_BIN"
 
   info "Готово. Создаю первого клиента 'main'"
   local first_uuid
   first_uuid="$("$XRAY_BIN" uuid)"
-  candidate="$(mktemp "\${XRAY_DIR}/config.json.tmp.XXXXXX")"
+  candidate="$(mktemp "${XRAY_DIR}/config.json.tmp.XXXXXX")"
   jq --arg id "$first_uuid" '.inbounds[0].settings.clients += [{"id":$id,"email":"main"}]' "$CONFIG" > "$candidate"
   backup_and_apply_config "$candidate"
 
@@ -339,7 +339,7 @@ install_flow() {
 }
 
 require_root "$@"
-if [[ "\${1:-}" == "--menu" ]] || { [[ -s "$CONFIG" ]] && [[ -s "$DOMAIN_FILE" ]]; }; then
+if [[ "${1:-}" == "--menu" ]] || { [[ -s "$CONFIG" ]] && [[ -s "$DOMAIN_FILE" ]]; }; then
   menu_loop
 else
   install_flow
