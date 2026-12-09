@@ -40,6 +40,8 @@ jobs:
           grep -Fq 'run -test -config' xray-vless-tls-menu.sh
           grep -Fq 'mv -f "$tmp" "$HY2_BIN"' xray-vless-tls-menu.sh
           grep -Fq 'hashes.txt' xray-vless-tls-menu.sh
+          grep -Fq 'HyNetworks/hysteria/releases/download' xray-vless-tls-menu.sh
+          grep -Fq 'method:' xray-vless-tls-menu.sh
           grep -Fq 'security=reality' xray-vless-tls-menu.sh
           grep -Fq 'salamander' xray-vless-tls-menu.sh
           grep -Fq 'FrameNest' xray-vless-tls-menu.sh
