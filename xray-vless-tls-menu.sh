@@ -43,7 +43,7 @@ ACME_SITE="/etc/nginx/sites-available/xray-unified-acme"
 ACME_LINK="/etc/nginx/sites-enabled/xray-unified-acme"
 BACKUP_DIR="" INSTALL_COMMITTED=0
 REALITY_TARGET="" REALITY_SNI=""
-REALITY_PRIVATE="" REALITY_PUBLIC="" LEGACY_SHORT_ID=""
+REALITY_PRIVATE="" REALITY_PUBLIC="" LEGACY_SHORT_ID="" LEGACY_SHORT_ID=""
 FP="chrome" XHTTP_PATH="/"
 TCP_PORT=443 XHTTP_PORT=8443 HY2_PORT=443 SUBS_PORT=9443
 MEDIA_ENABLED=1 HY2_OBFS="no" HY2_OBFS_PASSWORD=""
@@ -459,7 +459,7 @@ save_settings() {
     --arg domain "$DOMAIN" --arg email "$EMAIL" \
     --arg security "$SECURITY" --arg security_tcp "$SECURITY_TCP" --arg security_xhttp "$SECURITY_XHTTP" \
     --arg reality_mode "$REALITY_MODE" --arg reality_target "$REALITY_TARGET" --arg reality_sni "$REALITY_SNI" \
-    --arg fp "$FP" --arg xhttp_path "$XHTTP_PATH" --argjson mask_local_port "$MASK_LOCAL_PORT" \
+    --arg fp "$FP" --arg xhttp_path "$XHTTP_PATH" --arg acme_webroot "$ACME_WEBROOT" --argjson mask_local_port "$MASK_LOCAL_PORT" \
     --argjson tcp "$SEL_TCP" --argjson xhttp "$SEL_XHTTP" --argjson hy2 "$SEL_HY2" \
     --argjson tcp_port "$TCP_PORT" --argjson xhttp_port "$XHTTP_PORT" \
     --argjson hy2_port "$HY2_PORT" --argjson subs_port "$SUBS_PORT" \
@@ -468,7 +468,7 @@ save_settings() {
     '{domain:$domain,email:$email,security:$security,reality_mode:$reality_mode,
       security_tcp:$security_tcp,security_xhttp:$security_xhttp,
       reality_target:$reality_target,reality_sni:$reality_sni,mask_local_port:$mask_local_port,fp:$fp,
-      xhttp_path:$xhttp_path,tcp:$tcp,xhttp:$xhttp,hy2:$hy2,
+      xhttp_path:$xhttp_path,acme_webroot:$acme_webroot,tcp:$tcp,xhttp:$xhttp,hy2:$hy2,
       tcp_port:$tcp_port,xhttp_port:$xhttp_port,hy2_port:$hy2_port,
       subs_port:$subs_port,media:$media,hy2_obfs:$hy2_obfs,
       hy2_obfs_password:$hy2_obfs_password}' > "$tmp"
@@ -489,6 +489,7 @@ load_settings() {
   MASK_LOCAL_PORT="$(jq -r '.mask_local_port // 8445' "$SETTINGS_FILE")"
   FP="$(jq -r '.fp // "chrome"' "$SETTINGS_FILE")"
   XHTTP_PATH="$(jq -r '.xhttp_path // "/"' "$SETTINGS_FILE")"
+  ACME_WEBROOT="$(jq -r '.acme_webroot // "/var/www/xray-acme"' "$SETTINGS_FILE")"
   SEL_TCP="$(jq -r '.tcp // 0' "$SETTINGS_FILE")"
   SEL_XHTTP="$(jq -r '.xhttp // 0' "$SETTINGS_FILE")"
   SEL_HY2="$(jq -r '.hy2 // 0' "$SETTINGS_FILE")"
@@ -1024,12 +1025,16 @@ install_flow() {
     SUBS_PORT="$(legacy_get subs_port)"; SUBS_PORT="${SUBS_PORT:-9443}"
     MASK_LOCAL_PORT="$(legacy_get mask_local_port)"; MASK_LOCAL_PORT="${MASK_LOCAL_PORT:-8445}"
     ACME_WEBROOT="$(legacy_get acme_webroot)"; ACME_WEBROOT="${ACME_WEBROOT:-/var/www/xray-acme}"
+    XHTTP_PATH="$(legacy_get mask_path)"; XHTTP_PATH="${XHTTP_PATH:-/}"
+    FP="$(legacy_get fp)"; FP="${FP:-chrome}"
+    HY2_OBFS="$(legacy_get hy2_obfs)"; HY2_OBFS="${HY2_OBFS:-no}"
+    HY2_OBFS_PASSWORD="$(legacy_get hy2_obfs_password)"
     local legacy_target legacy_sni
     legacy_target="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.target // .streamSettings.realitySettings.dest // empty' "$CONFIG" 2>/dev/null | head -n1)"
     legacy_sni="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.serverNames[0] // empty' "$CONFIG" 2>/dev/null | head -n1)"
     if [[ -n "$legacy_target" ]]; then
       if [[ "$legacy_target" == 127.0.0.1:* || "$legacy_target" == localhost:* ]]; then
-        REALITY_MODE=local; MASK_LOCAL_PORT="${legacy_target##*:}"
+        REALITY_MODE=local; REALITY_TARGET="$legacy_target"; MASK_LOCAL_PORT="${legacy_target##*:}"
       else
         REALITY_MODE=external; REALITY_TARGET="${legacy_target%:443}"
       fi
