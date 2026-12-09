@@ -35,8 +35,13 @@ CASCADE_GEO_UPDATE="$CASCADE_LIB/renew-geo.sh"
 
 DOMAIN="" EMAIL=""
 SEL_TCP=0 SEL_XHTTP=0 SEL_HY2=0
+EXISTING_TCP=0 EXISTING_XHTTP=0 EXISTING_HY2=0
 SECURITY="reality" SECURITY_TCP="reality" SECURITY_XHTTP="reality"
 REALITY_MODE="local" MASK_LOCAL_PORT=8445
+ACME_WEBROOT="/var/www/xray-acme"
+ACME_SITE="/etc/nginx/sites-available/xray-unified-acme"
+ACME_LINK="/etc/nginx/sites-enabled/xray-unified-acme"
+BACKUP_DIR="" INSTALL_COMMITTED=0
 REALITY_TARGET="" REALITY_SNI=""
 REALITY_PRIVATE="" REALITY_PUBLIC=""
 FP="chrome" XHTTP_PATH="/"
@@ -45,8 +50,19 @@ MEDIA_ENABLED=1 HY2_OBFS="no" HY2_OBFS_PASSWORD=""
 
 info() { printf '\n[+] %s\n' "$*"; }
 warn() { printf '\n[!] %s\n' "$*" >&2; }
-die() { printf '\n[ОШИБКА] %s\n' "$*" >&2; exit 1; }
-cleanup() { :; }
+die() {
+  printf '\n[ОШИБКА] %s\n' "$*" >&2
+  if [[ "$INSTALL_COMMITTED" == 0 && -n "$BACKUP_DIR" ]]; then
+    warn "Выполняю откат из резервной копии $BACKUP_DIR"
+    rollback_install || warn "Откат выполнен не полностью; резервная копия сохранена."
+  fi
+  exit 1
+}
+cleanup() {
+  [[ -z "${HY2_TMP:-}" ]] || rm -f "$HY2_TMP"
+  [[ -z "${HY2_HASHES:-}" ]] || rm -f "$HY2_HASHES"
+  [[ -z "${CONFIG_CANDIDATE:-}" ]] || rm -f "$CONFIG_CANDIDATE"
+}
 trap cleanup EXIT
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -87,22 +103,69 @@ legacy_get() {
 backup_current() {
   local stamp src n=0 rel
   stamp="$(date -u +%Y%m%d_%H%M%S)"
-  local backup_dir="$BACKUP_ROOT/$stamp"
-  install -d -m 0700 "$backup_dir"
+  BACKUP_DIR="$BACKUP_ROOT/$stamp"
+  install -d -m 0700 "$BACKUP_DIR"
+  : > "$BACKUP_DIR/manifest"
+  : > "$BACKUP_DIR/absent"
   for src in "$CONFIG" "$USERS_FILE" "$ROOT_DIR/.keys" "$ROOT_DIR/.settings" \
     "$SETTINGS_FILE" "$KEYS_FILE" "$DOMAIN_FILE" "$TLS_DIR" "$HY2_CONFIG" \
     "$HY2_BIN" "$NGINX_SITE" "$NGINX_LINK" "$SUBS_STATE" "$WEB_ROOT" "$SUBS_ROOT" \
+    /etc/nginx/sites-available/xray-unified-acme /etc/nginx/sites-enabled/xray-unified-acme \
+    /etc/nginx/sites-available/xray-acme /etc/nginx/sites-enabled/xray-acme \
+    /etc/nginx/sites-available/xray-subscriptions /etc/nginx/sites-enabled/xray-subscriptions \
+    /etc/nginx/sites-available/xray-mask /etc/nginx/sites-enabled/xray-mask \
+    /etc/nginx/sites-available/xray-media-portal /etc/nginx/sites-enabled/xray-media-portal \
+    /etc/nginx/sites-available/framenest-placeholder /etc/nginx/sites-enabled/framenest-placeholder \
     /etc/systemd/system/xray.service /etc/systemd/system/hysteria-server.service \
     /etc/letsencrypt/renewal-hooks/deploy/xray-unified-deploy.sh; do
+    printf '%s\n' "$src" >> "$BACKUP_DIR/manifest"
     if [[ -e "$src" || -L "$src" ]]; then
       rel="$(printf '%s' "$src" | sed 's#^/##')"
-      mkdir -p "$backup_dir/$(dirname "$rel")"
-      cp -a "$src" "$backup_dir/$rel" 2>/dev/null || warn "Не удалось скопировать в backup: $src"
+      mkdir -p "$BACKUP_DIR/$(dirname "$rel")"
+      cp -a "$src" "$BACKUP_DIR/$rel" 2>/dev/null || die "Резервное копирование не удалось: $src"
       n=$((n+1))
+    else
+      printf '%s\n' "$src" >> "$BACKUP_DIR/absent"
     fi
   done
-  printf '%s\n' "$backup_dir" > "$BACKUP_ROOT/.last"
-  info "Резервная копия: $backup_dir ($n объектов)"
+  for svc in xray hysteria-server nginx certbot.timer; do
+    systemctl is-enabled "$svc" >/dev/null 2>&1 && echo "$svc enabled" >> "$BACKUP_DIR/service-state" || echo "$svc disabled" >> "$BACKUP_DIR/service-state"
+    systemctl is-active --quiet "$svc" 2>/dev/null && echo "$svc" >> "$BACKUP_DIR/service-active" || true
+  done
+  printf '%s\n' "$BACKUP_DIR" > "$BACKUP_ROOT/.last"
+  info "Резервная копия: $BACKUP_DIR ($n объектов)"
+}
+
+rollback_install() {
+  [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]] || return 1
+  local src rel saved svc state
+  while IFS= read -r src; do
+    [[ -n "$src" ]] || continue
+    rel="$(printf '%s' "$src" | sed 's#^/##')"
+    saved="$BACKUP_DIR/$rel"
+    if [[ -e "$saved" || -L "$saved" ]]; then
+      if [[ -d "$saved" && ! -L "$saved" ]]; then
+        rm -rf "$src"
+        mkdir -p "$src"
+        cp -a "$saved/." "$src/"
+      else
+        rm -f "$src"
+        mkdir -p "$(dirname "$src")"
+        cp -a "$saved" "$src"
+      fi
+    fi
+  done < "$BACKUP_DIR/manifest"
+  while IFS= read -r src; do
+    [[ -n "$src" ]] && rm -rf "$src"
+  done < "$BACKUP_DIR/absent"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  while read -r svc state; do
+    [[ -n "$svc" ]] || continue
+    if [[ "$state" == enabled ]]; then systemctl enable "$svc" >/dev/null 2>&1 || true
+    else systemctl disable "$svc" >/dev/null 2>&1 || true; fi
+  done < "$BACKUP_DIR/service-state"
+  while IFS= read -r svc; do [[ -z "$svc" ]] || systemctl start "$svc" >/dev/null 2>&1 || true; done < "$BACKUP_DIR/service-active"
+  return 0
 }
 
 ensure_xray_group() {
@@ -135,6 +198,7 @@ install_hysteria_binary() {
   # Download to a new inode on the same filesystem; never truncate a running executable.
   tmp="$(mktemp "$BIN_DIR/.hysteria.new.XXXXXX")"
   hashes="$(mktemp)"
+  HY2_TMP="$tmp"; HY2_HASHES="$hashes"
   curl -4 -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$tmp" \
     "$base/hysteria-linux-$arch" || die "Не удалось скачать бинарник Hysteria2."
   curl -4 -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$hashes" \
@@ -145,6 +209,7 @@ install_hysteria_binary() {
   chmod 0755 "$tmp"
   mv -f "$tmp" "$HY2_BIN"
   rm -f "$hashes"
+  HY2_TMP=""; HY2_HASHES=""
   info "Hysteria2 $HY2_VERSION: SHA256 проверен, бинарник заменён атомарно."
 }
 
@@ -157,7 +222,7 @@ set -euo pipefail
 ROOT=/usr/local/etc/xray
 DOMAIN_FILE="$ROOT/server-address"
 TLS="$ROOT/tls"
-if [[ -z "$RENEWED_LINEAGE" || ! -s "$RENEWED_LINEAGE/fullchain.pem" || ! -s "$RENEWED_LINEAGE/privkey.pem" ]]; then exit 0; fi
+if [[ -z "${RENEWED_LINEAGE:-}" || ! -s "$RENEWED_LINEAGE/fullchain.pem" || ! -s "$RENEWED_LINEAGE/privkey.pem" ]]; then exit 0; fi
 domain="$(cat "$DOMAIN_FILE" 2>/dev/null || true)"
 [[ -n "$domain" ]] || exit 0
 openssl x509 -in "$RENEWED_LINEAGE/fullchain.pem" -checkhost "$domain" -noout >/dev/null
@@ -176,6 +241,7 @@ HOOK
 install_certificate() {
   local domain="$1" email="$2" lineage="/etc/letsencrypt/live/$1"
   install -d -m 0750 "$TLS_DIR"
+  prepare_acme_webroot "$domain"
   if [[ -s "$CERT_FILE" && -s "$KEY_FILE" ]] \
      && openssl x509 -in "$CERT_FILE" -checkhost "$domain" -noout >/dev/null 2>&1 \
      && openssl x509 -in "$CERT_FILE" -checkend 86400 -noout >/dev/null 2>&1; then
@@ -524,6 +590,9 @@ EOF
 }
 
 configure_nginx() {
+  disable_managed_nginx_sites
+  [[ ! -e "$NGINX_SITE" || -f "$NGINX_SITE" && grep -Fq '# Managed by Xray Unified' "$NGINX_SITE" ]] || die "Путь $NGINX_SITE уже занят неизвестным Nginx-конфигом."
+  [[ ! -e "$NGINX_LINK" || -L "$NGINX_LINK" ]] || die "Путь $NGINX_LINK занят несимлинком; не перезаписываю."
   local source_file="$SCRIPT_DIR/site/index.html"
   install -d -m 0755 "$WEB_ROOT" "$SUBS_ROOT/sub"
   if [[ -f "$source_file" ]]; then install -m 0644 "$source_file" "$WEB_ROOT/index.html"
@@ -582,13 +651,14 @@ EOF
 configure_firewall() {
   if have ufw && ufw status 2>/dev/null | grep -q '^Status: active'; then
     ufw allow 80/tcp >/dev/null
-    [[ "$SEL_TCP" == 1 ]] && ufw allow "$TCP_PORT/tcp" >/dev/null
-    [[ "$SEL_XHTTP" == 1 ]] && ufw allow "$XHTTP_PORT/tcp" >/dev/null
-    [[ "$SEL_HY2" == 1 ]] && ufw allow "$HY2_PORT/udp" >/dev/null
+    if [[ "$SEL_TCP" == 1 ]]; then ufw allow "$TCP_PORT/tcp" >/dev/null; fi
+    if [[ "$SEL_XHTTP" == 1 ]]; then ufw allow "$XHTTP_PORT/tcp" >/dev/null; fi
+    if [[ "$SEL_HY2" == 1 ]]; then ufw allow "$HY2_PORT/udp" >/dev/null; fi
     ufw allow "$SUBS_PORT/tcp" >/dev/null
   else
     warn "UFW не активен или не установлен. Проверь firewall VPS-провайдера."
   fi
+  return 0
 }
 install_modules() {
   install -d -m 0755 "$CASCADE_LIB"
