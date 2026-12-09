@@ -186,22 +186,37 @@ prepare_acme_webroot() {
   local domain="$1"
   local old_site="/etc/nginx/sites-available/xray-acme"
   local old_link="/etc/nginx/sites-enabled/xray-acme"
-  local token body response
+  local token body response active_site active_link
   install -d -m 0755 "$ACME_WEBROOT/.well-known/acme-challenge"
 
-  # Reuse the old managed ACME vhost only when link ownership and its
-  # webroot/challenge configuration are proven. Update only its server_name.
-  if [[ -L "$old_link" && -f "$old_site" ]] \
+  active_site=""
+  active_link=""
+  # Reuse this installer's own ACME vhost on subsequent menu runs.
+  if [[ -L "$ACME_LINK" && -f "$ACME_SITE" ]] \
+     && [[ "$(readlink -f "$ACME_LINK" 2>/dev/null || true)" == "$(readlink -f "$ACME_SITE" 2>/dev/null || true)" ]] \
+     && grep -Fq '# Managed by Xray Unified ACME' "$ACME_SITE" \
+     && grep -Fq "root $ACME_WEBROOT;" "$ACME_SITE" \
+     && grep -Fq '.well-known/acme-challenge' "$ACME_SITE"; then
+    active_site="$ACME_SITE"
+    active_link="$ACME_LINK"
+  # Reuse the known old project's ACME vhost when its ownership is proven.
+  elif [[ -L "$old_link" && -f "$old_site" ]] \
      && [[ "$(readlink -f "$old_link" 2>/dev/null || true)" == "$(readlink -f "$old_site" 2>/dev/null || true)" ]] \
      && grep -Fq '# managed by xray-subscription' "$old_site" \
      && grep -Fq "root $ACME_WEBROOT;" "$old_site" \
      && grep -Fq '.well-known/acme-challenge' "$old_site"; then
-    if ! grep -Eq "^[[:space:]]*server_name[[:space:]]+$domain;" "$old_site"; then
-      sed -i -E "s|^[[:space:]]*server_name[[:space:]].*;|    server_name $domain;|" "$old_site"
-      nginx -t || die "Nginx отверг существующий ACME vhost после смены домена."
-      systemctl reload nginx
+    active_site="$old_site"
+    active_link="$old_link"
+  fi
+
+  if [[ -n "$active_site" ]]; then
+    if ! grep -Eq "^[[:space:]]*server_name[[:space:]]+$domain;" "$active_site"; then
+      sed -i -E "s|^[[:space:]]*server_name[[:space:]].*;|    server_name $domain;|" "$active_site"
+      nginx -t || die "Nginx отверг ACME vhost после смены домена."
     fi
-    info "Переиспользую проверенный Nginx/ACME webroot: $ACME_WEBROOT"
+    systemctl enable --now nginx
+    systemctl reload nginx
+    info "Переиспользую проверенный Nginx/ACME webroot: $active_site"
   else
     if port_in_use tcp 80; then
       die "TCP/80 занят неизвестным веб-сервером. Автоматически его не меняю; настрой доверенный ACME webroot."
@@ -670,11 +685,11 @@ build_xray_config() {
     def clients($vision): [active[] | ({id:.uuid,email:.email} + (if $vision then {flow:"xtls-rprx-vision"} else {} end))];
     def stream($net):
       (if (if $net=="tcp" then $sec_tcp else $sec_xhttp end)=="reality" then
-        {network:$net,security:"reality",
+        {network:(if $net=="tcp" then "raw" else $net end),security:"reality",
          realitySettings:{show:false,target:$target,serverNames:[$sni],
            privateKey:$priv,shortIds:(active | map(.short_id))}}
        else
-        {network:$net,security:"tls",
+        {network:(if $net=="tcp" then "raw" else $net end),security:"tls",
          tlsSettings:{minVersion:"1.2",serverName:$domain,
            alpn:(if $net=="tcp" and $media==1 then ["http/1.1"] else ["h2","http/1.1"] end),
            rejectUnknownSni:true,
@@ -1105,6 +1120,8 @@ parse_transports() {
 }
 
 install_flow() {
+  INSTALL_COMMITTED=0
+  BACKUP_DIR=""
   local saved_domain saved_email choice mode answer target_input sni_input domain_input p
   local had_previous=0 mode_default target_default sni_default
   check_ubuntu
