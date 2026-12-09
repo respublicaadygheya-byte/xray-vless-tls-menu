@@ -1287,7 +1287,7 @@ TRANSPORTS
   save_settings
   configure_nginx
   install_modules
-  install_subscription_for_all
+  ensure_subscription_state
 
   if [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 ]]; then
     local candidate
@@ -1308,16 +1308,17 @@ TRANSPORTS
   info "Установка завершена."
   show_status
   show_client "$(jq -r '.clients[0].email' "$USERS_FILE")"
-  menu_loop
+  return 0
 }
 
 main() {
   require_root "$@"
-  if [[ "$#" -gt 0 && "$1" == --install ]]; then install_flow; return; fi
+  if [[ "$#" -gt 0 && "$1" == --install ]]; then install_flow; menu_loop; return; fi
   if [[ -s "$SETTINGS_FILE" && -s "$USERS_FILE" ]]; then
     load_settings; install_modules; write_menu_binary; menu_loop
   else
     install_flow
+    menu_loop
   fi
 }
 main "$@"
