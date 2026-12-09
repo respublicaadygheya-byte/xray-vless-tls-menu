@@ -337,7 +337,8 @@ install_hysteria_binary() {
     armv7l|armv6l) arch=arm ;;
     *) die "Неподдерживаемая архитектура для Hysteria2: $(uname -m)" ;;
   esac
-  base="https://github.com/apernet/hysteria/releases/download/$HY2_VERSION"
+  local version_tag="${HY2_VERSION//\//%2F}"
+  base="https://github.com/HyNetworks/hysteria/releases/download/$version_tag"
   install -d -m 0755 "$BIN_DIR"
   # Download to a new inode on the same filesystem; never truncate a running executable.
   tmp="$(mktemp "$BIN_DIR/.hysteria.new.XXXXXX")"
