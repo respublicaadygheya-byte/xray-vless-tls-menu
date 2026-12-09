@@ -1174,7 +1174,7 @@ TRANSPORTS
   fi
 
   read -r -p "Свой домен сервера [$saved_domain]: " domain_input
-  if [[ -n "$domain_input" ]]; then DOMAIN="$(printf '%s' "$domain_input" | tr '[:upper:]' '[:lower:]'); else DOMAIN="$saved_domain"; fi
+  if [[ -n "$domain_input" ]]; then DOMAIN="$(printf '%s' "$domain_input" | tr '[:upper:]' '[:lower:]')"; else DOMAIN="$saved_domain"; fi
   valid_domain "$DOMAIN" || die "Укажи корректный FQDN."
   read -r -p "Email Let's Encrypt [$saved_email]: " EMAIL
   if [[ -z "$EMAIL" ]]; then EMAIL="$saved_email"; fi
