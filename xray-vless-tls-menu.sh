@@ -616,6 +616,15 @@ build_xray_config() {
     --argjson tcp "$SEL_TCP" --argjson xhttp "$SEL_XHTTP" \
     --argjson tp "$TCP_PORT" --argjson xp "$XHTTP_PORT" \
     --argjson media "$MEDIA_ENABLED" '
+    def managed_vless:
+      .protocol=="vless" and
+      (
+        ((.tag // "") as $tag | (["vless-tcp","vless-xhttp","vless-reality-menu","vless-in","xray-vless-tls"] | index($tag) != null))
+        or
+        ((.tag // "")=="" and
+          (((.settings.fallbacks // []) | any(.dest=="127.0.0.1:8080"))
+           or ((.streamSettings.security // "")=="reality" and (.port // 0)==443)))
+      );
     def active: [$users.clients[] | select((.status // "active")=="active")];
     def clients($vision): [active[] | ({id:.uuid,email:.email} + (if $vision then {flow:"xtls-rprx-vision"} else {} end))];
     def stream($net):
@@ -635,7 +644,7 @@ build_xray_config() {
     | $previous + {
       log:($previous.log // {loglevel:"warning"}),
       inbounds:
-        (([($previous.inbounds // [])[]? | select(.protocol != "vless" or ((.streamSettings.network // "") != "tcp" and (.streamSettings.network // "") != "raw" and (.streamSettings.network // "") != "xhttp"))])
+        (([($previous.inbounds // [])[]? | select((managed_vless|not))])
         + (if $tcp==1 then [{
           tag:"vless-tcp",listen:"0.0.0.0",port:$tp,protocol:"vless",
           settings:({clients:clients($sec_tcp=="reality"),decryption:"none"}
@@ -661,6 +670,37 @@ build_xray_config() {
     }' > "$candidate"
   printf '%s\n' "$candidate"
 }
+retire_unselected_xray() {
+  [[ "$EXISTING_TCP" == 1 || "$EXISTING_XHTTP" == 1 ]] || return 0
+  [[ "$SEL_TCP" == 0 && "$SEL_XHTTP" == 0 ]] || return 0
+  [[ -s "$CONFIG" && -x "$XRAY_BIN" ]] || return 0
+  local candidate backup remaining
+  candidate="$(mktemp "$ROOT_DIR/config.retire.XXXXXX")"
+  jq '
+    def managed_vless:
+      .protocol=="vless" and
+      (
+        ((.tag // "") as $tag | (["vless-tcp","vless-xhttp","vless-reality-menu","vless-in","xray-vless-tls"] | index($tag) != null))
+        or ((.tag // "")=="" and
+          (((.settings.fallbacks // []) | any(.dest=="127.0.0.1:8080"))
+           or ((.streamSettings.security // "")=="reality" and (.port // 0)==443)))
+      );
+    (.inbounds //= []) | .inbounds |= map(select((managed_vless|not)))
+  ' "$CONFIG" > "$candidate" || { rm -f "$candidate"; die "Не удалось удалить управляемые VLESS inbound."; }
+  if cmp -s "$candidate" "$CONFIG"; then rm -f "$candidate"; return 0; fi
+  "$XRAY_BIN" run -test -config "$candidate" || { rm -f "$candidate"; die "Xray отклонил конфигурацию без управляемых VLESS inbound."; }
+  backup="$CONFIG.backup.retire.$(date -u +%Y%m%dT%H%M%SZ)"
+  cp -a "$CONFIG" "$backup"
+  chown root:xray "$candidate"; chmod 0640 "$candidate"; mv -f "$candidate" "$CONFIG"
+  remaining="$(jq -r '(.inbounds // []) | length' "$CONFIG")"
+  if [[ "$remaining" == 0 ]]; then
+    systemctl disable --now xray >/dev/null 2>&1 || true
+  else
+    systemctl enable xray >/dev/null 2>&1 || true
+    systemctl restart xray || die "Не удалось перезапустить Xray без управляемых VLESS inbound."
+  fi
+}
+
 apply_xray_config() {
   local candidate="$1" backup=""
   "$XRAY_BIN" run -test -config "$candidate" || die "Xray отклонил сгенерированную конфигурацию."
@@ -1213,6 +1253,8 @@ TRANSPORTS
     candidate="$(build_xray_config)"
     apply_xray_config "$candidate"
     systemctl enable xray >/dev/null
+  else
+    retire_unselected_xray
   fi
   if [[ "$SEL_HY2" == 1 ]]; then
     write_hysteria_config; install_hysteria_service; systemctl enable --now hysteria-server
