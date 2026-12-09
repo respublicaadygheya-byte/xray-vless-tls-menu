@@ -979,9 +979,45 @@ parse_transports() {
 install_flow() {
   local saved_domain saved_email choice mode answer target_input sni_input domain_input p
   check_ubuntu
-  saved_domain="$(cat "$DOMAIN_FILE" 2>/dev/null || legacy_get domain)"
-  saved_email="$(legacy_get email)"
   install_packages
+  ensure_xray_group
+  if [[ -s "$SETTINGS_FILE" ]]; then
+    load_settings
+    EXISTING_TCP="$SEL_TCP"; EXISTING_XHTTP="$SEL_XHTTP"; EXISTING_HY2="$SEL_HY2"
+  else
+    DOMAIN="$(cat "$DOMAIN_FILE" 2>/dev/null || true)"
+    EMAIL="$(legacy_get email)"
+    EXISTING_TCP="$(legacy_get sel_tcp)"; EXISTING_TCP="${EXISTING_TCP:-0}"
+    EXISTING_XHTTP="$(legacy_get sel_xhttp)"; EXISTING_XHTTP="${EXISTING_XHTTP:-0}"
+    EXISTING_HY2="$(legacy_get sel_hy2)"; EXISTING_HY2="${EXISTING_HY2:-0}"
+    if [[ -s "$CONFIG" ]]; then
+      [[ "$EXISTING_TCP" == 1 ]] || EXISTING_TCP="$(jq -r '[.inbounds[]? | select(.protocol=="vless" and (.streamSettings.network=="tcp" or .streamSettings.network=="raw"))] | if length>0 then 1 else 0 end' "$CONFIG" 2>/dev/null || echo 0)"
+      [[ "$EXISTING_XHTTP" == 1 ]] || EXISTING_XHTTP="$(jq -r '[.inbounds[]? | select(.protocol=="vless" and .streamSettings.network=="xhttp")] | if length>0 then 1 else 0 end' "$CONFIG" 2>/dev/null || echo 0)"
+    fi
+    if [[ -s "$HY2_CONFIG" || -x "$HY2_BIN" || "$(systemctl is-active hysteria-server 2>/dev/null || true)" == active ]]; then EXISTING_HY2=1; fi
+    SECURITY="$(legacy_get security)"; SECURITY="${SECURITY:-tls}"
+    SECURITY_TCP="$(legacy_get security_tcp)"; SECURITY_TCP="${SECURITY_TCP:-$SECURITY}"
+    SECURITY_XHTTP="$(legacy_get security_xhttp)"; SECURITY_XHTTP="${SECURITY_XHTTP:-reality}"
+    TCP_PORT="$(legacy_get tcp_port)"; TCP_PORT="${TCP_PORT:-443}"
+    XHTTP_PORT="$(legacy_get xhttp_port)"; XHTTP_PORT="${XHTTP_PORT:-8444}"
+    HY2_PORT="$(legacy_get hy2_port)"; HY2_PORT="${HY2_PORT:-443}"
+    SUBS_PORT="$(legacy_get subs_port)"; SUBS_PORT="${SUBS_PORT:-9443}"
+    MASK_LOCAL_PORT="$(legacy_get mask_local_port)"; MASK_LOCAL_PORT="${MASK_LOCAL_PORT:-8445}"
+    ACME_WEBROOT="$(legacy_get acme_webroot)"; ACME_WEBROOT="${ACME_WEBROOT:-/var/www/xray-acme}"
+    local legacy_target legacy_sni
+    legacy_target="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.target // .streamSettings.realitySettings.dest // empty' "$CONFIG" 2>/dev/null | head -n1)"
+    legacy_sni="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.serverNames[0] // empty' "$CONFIG" 2>/dev/null | head -n1)"
+    if [[ -n "$legacy_target" ]]; then
+      if [[ "$legacy_target" == 127.0.0.1:* || "$legacy_target" == localhost:* ]]; then
+        REALITY_MODE=local; MASK_LOCAL_PORT="${legacy_target##*:}"
+      else
+        REALITY_MODE=external; REALITY_TARGET="${legacy_target%:443}"
+      fi
+    fi
+    [[ -z "$legacy_sni" ]] || REALITY_SNI="$legacy_sni"
+  fi
+  saved_domain="${DOMAIN:-$(cat "$DOMAIN_FILE" 2>/dev/null || true)}"
+  saved_email="${EMAIL:-$(legacy_get email)}"
 
   cat <<'TRANSPORTS'
 ===== Выбор транспортов =====
@@ -993,6 +1029,15 @@ install_flow() {
 TRANSPORTS
   read -r -p "Комбинация: " choice
   parse_transports "$choice" || die "Некорректный набор транспортов."
+  if [[ "$EXISTING_TCP" == 1 || "$EXISTING_XHTTP" == 1 || "$EXISTING_HY2" == 1 ]]; then
+    printf 'Уже установлено: TCP=%s XHTTP=%s Hysteria2=%s\n' "$EXISTING_TCP" "$EXISTING_XHTTP" "$EXISTING_HY2"
+    read -r -p "Добавить выбранные транспорты к существующим [Y] или заменить набор [r]? " mode
+    if [[ ! "$mode" =~ ^[Rr]$ ]]; then
+      [[ "$EXISTING_TCP" == 1 ]] && SEL_TCP=1
+      [[ "$EXISTING_XHTTP" == 1 ]] && SEL_XHTTP=1
+      [[ "$EXISTING_HY2" == 1 ]] && SEL_HY2=1
+    fi
+  fi
 
   read -r -p "Свой домен сервера [$saved_domain]: " domain_input
   if [[ -n "$domain_input" ]]; then DOMAIN="$(printf '%s' "$domain_input" | tr '[:upper:]' '[:lower:]'); else DOMAIN="$saved_domain"; fi
@@ -1002,15 +1047,38 @@ TRANSPORTS
   [[ "$EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$ ]] || die "Некорректный email."
   getent ahostsv4 "$DOMAIN" >/dev/null 2>&1 || die "Домен не разрешается в IPv4. Проверь DNS A-запись."
 
-  SECURITY="tls"
-  if [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 ]]; then
-    echo "Защита VLESS: 1) TLS  2) REALITY"
-    read -r -p "Выбор [2]: " choice
-    if [[ "$choice" == 1 ]]; then SECURITY="tls"; else SECURITY="reality"; fi
+  if [[ "$SEL_TCP" == 1 ]]; then
+    local sec_tcp_default=2
+    [[ "$SECURITY_TCP" == tls ]] && sec_tcp_default=1
+    echo "Защита VLESS TCP: 1) TLS  2) REALITY"
+    read -r -p "Выбор [$sec_tcp_default]: " choice
+    if [[ "$choice" == 1 ]]; then SECURITY_TCP=tls
+    elif [[ "$choice" == 2 ]]; then SECURITY_TCP=reality
+    elif [[ -z "$choice" ]]; then
+      if [[ "$sec_tcp_default" == 1 ]]; then SECURITY_TCP=tls; else SECURITY_TCP=reality; fi
+    else die "Некорректная защита для TCP."; fi
   fi
+  if [[ "$SEL_XHTTP" == 1 ]]; then
+    local sec_xhttp_default=2
+    [[ "$SECURITY_XHTTP" == tls ]] && sec_xhttp_default=1
+    echo "Защита VLESS XHTTP: 1) TLS  2) REALITY"
+    read -r -p "Выбор [$sec_xhttp_default]: " choice
+    if [[ "$choice" == 1 ]]; then SECURITY_XHTTP=tls
+    elif [[ "$choice" == 2 ]]; then SECURITY_XHTTP=reality
+    elif [[ -z "$choice" ]]; then
+      if [[ "$sec_xhttp_default" == 1 ]]; then SECURITY_XHTTP=tls; else SECURITY_XHTTP=reality; fi
+    else die "Некорректная защита для XHTTP."; fi
+  fi
+  SECURITY=tls
+  if [[ "$SEL_TCP" == 1 && "$SECURITY_TCP" == reality ]] || [[ "$SEL_XHTTP" == 1 && "$SECURITY_XHTTP" == reality ]]; then SECURITY=reality; fi
 
-  REALITY_MODE="local"; REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"; REALITY_SNI="$DOMAIN"
+  REALITY_MODE="${REALITY_MODE:-local}"; MASK_LOCAL_PORT="${MASK_LOCAL_PORT:-8445}"
+  REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"; REALITY_SNI="$DOMAIN"
   if [[ "$SECURITY" == reality ]]; then
+    if [[ "$SEL_XHTTP" == 1 && "$MASK_LOCAL_PORT" == "$XHTTP_PORT" ]]; then
+      MASK_LOCAL_PORT=8445; REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"
+      info "Локальный REALITY fallback перенесён на 8445, чтобы не конфликтовать с XHTTP."
+    fi
     echo "REALITY target: 1) локальный сайт FrameNest  2) внешний HTTPS-сайт"
     read -r -p "Режим [1]: " choice
     if [[ "$choice" == 2 ]]; then
@@ -1019,10 +1087,15 @@ TRANSPORTS
       read -r -p "SNI [$target_input]: " sni_input
       REALITY_TARGET="$target_input"
       if [[ -z "$sni_input" ]]; then REALITY_SNI="$target_input"; else REALITY_SNI="$sni_input"; fi
+    else
+      REALITY_MODE=local
+      read -r -p "Локальный порт REALITY fallback [$MASK_LOCAL_PORT]: " choice
+      if [[ -n "$choice" ]]; then MASK_LOCAL_PORT="$choice"; REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"; fi
     fi
   fi
 
-  TCP_PORT=443; XHTTP_PORT=8443; HY2_PORT=443; SUBS_PORT=9443
+  TCP_PORT="${TCP_PORT:-443}"; XHTTP_PORT="${XHTTP_PORT:-8444}"
+  HY2_PORT="${HY2_PORT:-443}"; SUBS_PORT="${SUBS_PORT:-9443}"
   if [[ "$SEL_TCP" == 1 ]]; then read -r -p "TCP-порт VLESS TCP [443]: " choice; [[ -n "$choice" ]] && TCP_PORT="$choice"; fi
   if [[ "$SEL_XHTTP" == 1 ]]; then read -r -p "TCP-порт VLESS XHTTP [8443]: " choice; [[ -n "$choice" ]] && XHTTP_PORT="$choice"; fi
   if [[ "$SEL_HY2" == 1 ]]; then read -r -p "UDP-порт Hysteria2 [443]: " choice; [[ -n "$choice" ]] && HY2_PORT="$choice"; fi
@@ -1049,15 +1122,22 @@ TRANSPORTS
     REALITY_TARGET="$REALITY_TARGET:443"
   fi
 
-  if [[ -s "$CONFIG" || -s "$USERS_FILE" || -x "$HY2_BIN" ]]; then
-    backup_current
-    if [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 ]]; then install_xray; fi
+  backup_current
+  disable_managed_nginx_sites
+  if [[ "$SEL_TCP" == 1 ]]; then assert_listener_owner tcp "$TCP_PORT" xray; fi
+  if [[ "$SEL_XHTTP" == 1 ]]; then assert_listener_owner tcp "$XHTTP_PORT" xray; fi
+  if [[ "$SEL_HY2" == 1 ]]; then assert_listener_owner udp "$HY2_PORT" hysteria; fi
+  if port_in_use tcp "$SUBS_PORT"; then die "TCP/$SUBS_PORT занят; выбери другой порт подписок."; fi
+  if [[ "$SECURITY" == reality && "$REALITY_MODE" == local ]] && port_in_use tcp "$MASK_LOCAL_PORT"; then
+    die "Локальный REALITY fallback TCP/$MASK_LOCAL_PORT уже занят; выбери другой локальный порт."
+  fi
+  if [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 ]]; then install_xray; fi
+  if [[ "$EXISTING_TCP" == 1 || "$EXISTING_XHTTP" == 1 || "$EXISTING_HY2" == 1 || -s "$CONFIG" || -s "$USERS_FILE" || -x "$HY2_BIN" ]]; then
     echo "Обнаружена предыдущая установка."
     echo "MIGRATE — сохранить users.json и UUID; CLEAN — создать нового пользователя."
     read -r -p "Режим MIGRATE [m] / CLEAN [C]: " mode
     if [[ "$mode" == m || "$mode" == M ]]; then initialize_users migrate; else initialize_users clean; fi
   else
-    if [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 ]]; then install_xray; fi
     initialize_users clean
   fi
 
@@ -1082,6 +1162,7 @@ TRANSPORTS
   fi
   configure_firewall
   write_menu_binary
+  INSTALL_COMMITTED=1
   info "Установка завершена."
   show_status
   show_client "$(jq -r '.clients[0].email' "$USERS_FILE")"
