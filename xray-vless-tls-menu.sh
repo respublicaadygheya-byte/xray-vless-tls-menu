@@ -869,7 +869,12 @@ install_modules() {
   [[ -f "$SCRIPT_DIR/cascade/cascade-setup.sh" ]] && install -m 0750 "$SCRIPT_DIR/cascade/cascade-setup.sh" "$CASCADE_SETUP"
   [[ -f "$SCRIPT_DIR/cascade/renew-geo.sh" ]] && install -m 0750 "$SCRIPT_DIR/cascade/renew-geo.sh" "$CASCADE_GEO_UPDATE"
 }
-write_menu_binary() { install -o root -g root -m 0750 "$(readlink -f "$0")" "$MENU_BIN"; }
+write_menu_binary() {
+  local source_file
+  source_file="$(readlink -f "$0")"
+  [[ "$source_file" == "$MENU_BIN" ]] && return 0
+  install -o root -g root -m 0750 "$source_file" "$MENU_BIN"
+}
 
 create_user() {
   local name uuid sid spx tmp
