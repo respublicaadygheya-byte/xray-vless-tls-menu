@@ -1,0 +1,46 @@
+name: Unified installer static validation
+
+on:
+  push:
+    branches:
+      - unified-v1
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install shell validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck jq
+
+      - name: Bash syntax
+        run: |
+          bash -n xray-vless-tls-menu.sh
+          if [ -f cascade/cascade-setup.sh ]; then bash -n cascade/cascade-setup.sh; fi
+          if [ -f cascade/renew-geo.sh ]; then bash -n cascade/renew-geo.sh; fi
+
+      - name: ShellCheck errors
+        run: |
+          shellcheck --severity=error xray-vless-tls-menu.sh
+
+      - name: Required feature guards
+        run: |
+          grep -Fq 'MIGRATE' xray-vless-tls-menu.sh
+          grep -Fq 'CLEAN' xray-vless-tls-menu.sh
+          grep -Fq 'xray run -test -config' xray-vless-tls-menu.sh
+          grep -Fq 'mv -f "$tmp" "$HY2_BIN"' xray-vless-tls-menu.sh
+          grep -Fq 'hashes.txt' xray-vless-tls-menu.sh
+          grep -Fq 'security=reality' xray-vless-tls-menu.sh
+          grep -Fq 'salamander' xray-vless-tls-menu.sh
+          grep -Fq 'FrameNest' xray-vless-tls-menu.sh
+          grep -Fq 'subscriptions' xray-vless-tls-menu.sh
