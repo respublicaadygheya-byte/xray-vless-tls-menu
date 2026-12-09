@@ -1315,7 +1315,7 @@ TRANSPORTS
   INSTALL_COMMITTED=1
   info "Установка завершена."
   show_status
-  show_client "$(jq -r '.clients[0].email' "$USERS_FILE")"
+  show_client "$(jq -r .clients[0].email "$USERS_FILE")"
   return 0
 }
 
