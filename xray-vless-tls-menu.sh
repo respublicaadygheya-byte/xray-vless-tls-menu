@@ -999,7 +999,9 @@ parse_transports() {
 
 install_flow() {
   local saved_domain saved_email choice mode answer target_input sni_input domain_input p
+  local had_previous=0 mode_default target_default sni_default
   check_ubuntu
+  if [[ -s "$CONFIG" || -s "$USERS_FILE" || -s "$SETTINGS_FILE" || -s "$HY2_CONFIG" || -f "$ROOT_DIR/.keys" ]]; then had_previous=1; fi
   install_packages
   ensure_xray_group
   if [[ -s "$SETTINGS_FILE" ]]; then
@@ -1058,9 +1060,9 @@ TRANSPORTS
     printf 'Уже установлено: TCP=%s XHTTP=%s Hysteria2=%s\n' "$EXISTING_TCP" "$EXISTING_XHTTP" "$EXISTING_HY2"
     read -r -p "Добавить выбранные транспорты к существующим [Y] или заменить набор [r]? " mode
     if [[ ! "$mode" =~ ^[Rr]$ ]]; then
-      [[ "$EXISTING_TCP" == 1 ]] && SEL_TCP=1
-      [[ "$EXISTING_XHTTP" == 1 ]] && SEL_XHTTP=1
-      [[ "$EXISTING_HY2" == 1 ]] && SEL_HY2=1
+      if [[ "$EXISTING_TCP" == 1 ]]; then SEL_TCP=1; fi
+      if [[ "$EXISTING_XHTTP" == 1 ]]; then SEL_XHTTP=1; fi
+      if [[ "$EXISTING_HY2" == 1 ]]; then SEL_HY2=1; fi
     fi
   fi
 
@@ -1098,34 +1100,43 @@ TRANSPORTS
   if [[ "$SEL_TCP" == 1 && "$SECURITY_TCP" == reality ]] || [[ "$SEL_XHTTP" == 1 && "$SECURITY_XHTTP" == reality ]]; then SECURITY=reality; fi
 
   REALITY_MODE="${REALITY_MODE:-local}"; MASK_LOCAL_PORT="${MASK_LOCAL_PORT:-8445}"
-  REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"; REALITY_SNI="$DOMAIN"
   if [[ "$SECURITY" == reality ]]; then
     if [[ "$SEL_XHTTP" == 1 && "$MASK_LOCAL_PORT" == "$XHTTP_PORT" ]]; then
       MASK_LOCAL_PORT=8445; REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"
       info "Локальный REALITY fallback перенесён на 8445, чтобы не конфликтовать с XHTTP."
     fi
+    mode_default=1
+    [[ "$REALITY_MODE" == external ]] && mode_default=2
     echo "REALITY target: 1) локальный сайт FrameNest  2) внешний HTTPS-сайт"
-    read -r -p "Режим [1]: " choice
+    read -r -p "Режим [$mode_default]: " choice
+    if [[ -z "$choice" ]]; then choice="$mode_default"; fi
     if [[ "$choice" == 2 ]]; then
-      REALITY_MODE="external"
-      read -r -p "Внешний REALITY target (домен без порта): " target_input
-      read -r -p "SNI [$target_input]: " sni_input
-      REALITY_TARGET="$target_input"
-      if [[ -z "$sni_input" ]]; then REALITY_SNI="$target_input"; else REALITY_SNI="$sni_input"; fi
+      REALITY_MODE=external
+      target_default="$(printf '%s' "$REALITY_TARGET" | sed 's/:443$//')"
+      read -r -p "Внешний REALITY target [$target_default]: " target_input
+      if [[ -z "$target_input" ]]; then target_input="$target_default"; fi
+      sni_default="${REALITY_SNI:-$target_input}"
+      read -r -p "SNI [$sni_default]: " sni_input
+      if [[ -z "$sni_input" ]]; then sni_input="$sni_default"; fi
+      REALITY_TARGET="$target_input"; REALITY_SNI="$sni_input"
+    elif [[ "$choice" == 1 ]]; then
+      REALITY_MODE=local; REALITY_SNI="$DOMAIN"
+      REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"
+      read -r -p "Локальный порт REALITY fallback [$MASK_LOCAL_PORT]: " target_input
+      if [[ -n "$target_input" ]]; then MASK_LOCAL_PORT="$target_input"; fi
+      REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"
     else
-      REALITY_MODE=local
-      read -r -p "Локальный порт REALITY fallback [$MASK_LOCAL_PORT]: " choice
-      if [[ -n "$choice" ]]; then MASK_LOCAL_PORT="$choice"; REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"; fi
+      die "Некорректный выбор REALITY target."
     fi
   fi
 
   TCP_PORT="${TCP_PORT:-443}"; XHTTP_PORT="${XHTTP_PORT:-8444}"
   HY2_PORT="${HY2_PORT:-443}"; SUBS_PORT="${SUBS_PORT:-9443}"
-  if [[ "$SEL_TCP" == 1 ]]; then read -r -p "TCP-порт VLESS TCP [443]: " choice; [[ -n "$choice" ]] && TCP_PORT="$choice"; fi
-  if [[ "$SEL_XHTTP" == 1 ]]; then read -r -p "TCP-порт VLESS XHTTP [$XHTTP_PORT]: " choice; [[ -n "$choice" ]] && XHTTP_PORT="$choice"; fi
-  if [[ "$SEL_HY2" == 1 ]]; then read -r -p "UDP-порт Hysteria2 [443]: " choice; [[ -n "$choice" ]] && HY2_PORT="$choice"; fi
-  read -r -p "Порт подписок HTTPS [9443]: " choice; [[ -n "$choice" ]] && SUBS_PORT="$choice"
-  for p in "$TCP_PORT" "$XHTTP_PORT" "$HY2_PORT" "$SUBS_PORT"; do
+  if [[ "$SEL_TCP" == 1 ]]; then read -r -p "TCP-порт VLESS TCP [$TCP_PORT]: " choice; if [[ -n "$choice" ]]; then TCP_PORT="$choice"; fi; fi
+  if [[ "$SEL_XHTTP" == 1 ]]; then read -r -p "TCP-порт VLESS XHTTP [$XHTTP_PORT]: " choice; if [[ -n "$choice" ]]; then XHTTP_PORT="$choice"; fi; fi
+  if [[ "$SEL_HY2" == 1 ]]; then read -r -p "UDP-порт Hysteria2 [$HY2_PORT]: " choice; if [[ -n "$choice" ]]; then HY2_PORT="$choice"; fi; fi
+  read -r -p "Порт подписок HTTPS [$SUBS_PORT]: " choice; if [[ -n "$choice" ]]; then SUBS_PORT="$choice"; fi
+  for p in "$TCP_PORT" "$XHTTP_PORT" "$HY2_PORT" "$SUBS_PORT" "$MASK_LOCAL_PORT"; do
     [[ "$p" =~ ^[0-9]+$ ]] && ((p>0 && p<65536)) || die "Некорректный порт: $p"
   done
   if [[ "$SEL_TCP" == 1 && "$SEL_XHTTP" == 1 && "$TCP_PORT" == "$XHTTP_PORT" ]]; then die "VLESS TCP и XHTTP не могут использовать один TCP-порт."; fi
@@ -1135,12 +1146,15 @@ TRANSPORTS
 
   read -r -p "Включить FrameNest как локальную заглушку/портал? [Y/n]: " answer
   if [[ "$answer" =~ ^[Nn]$ ]]; then MEDIA_ENABLED=0; else MEDIA_ENABLED=1; fi
-  HY2_OBFS="no"; HY2_OBFS_PASSWORD=""
-  if [[ "$SEL_HY2" == 1 ]]; then
+  if [[ "$EXISTING_HY2" != 1 ]]; then HY2_OBFS=no; HY2_OBFS_PASSWORD=""; fi
+  if [[ "$SEL_HY2" == 1 && "$EXISTING_HY2" != 1 ]]; then
     read -r -p "Включить Salamander obfuscation для Hysteria2? [y/N]: " answer
-    if [[ "$answer" =~ ^[Yy]$ ]]; then HY2_OBFS="salamander"; HY2_OBFS_PASSWORD="$(random_hex 16)"; fi
+    if [[ "$answer" =~ ^[Yy]$ ]]; then HY2_OBFS=salamander; HY2_OBFS_PASSWORD="$(random_hex 16)"; fi
+  elif [[ "$SEL_HY2" == 1 && "$EXISTING_HY2" == 1 ]]; then
+    info "Параметры Hysteria2 obfs сохраняются: $HY2_OBFS."
   fi
-  XHTTP_PATH="/$(random_hex 12)"; FP="chrome"
+  if [[ "$EXISTING_XHTTP" != 1 ]]; then XHTTP_PATH="/$(random_hex 12)"; fi
+  FP="${FP:-chrome}"
 
   if [[ "$SECURITY" == reality && "$REALITY_MODE" == external ]]; then
     validate_external_target "$REALITY_TARGET" "$REALITY_SNI"
@@ -1157,7 +1171,7 @@ TRANSPORTS
     die "Локальный REALITY fallback TCP/$MASK_LOCAL_PORT уже занят; выбери другой локальный порт."
   fi
   if [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 ]]; then install_xray; fi
-  if [[ "$EXISTING_TCP" == 1 || "$EXISTING_XHTTP" == 1 || "$EXISTING_HY2" == 1 || -s "$CONFIG" || -s "$USERS_FILE" || -x "$HY2_BIN" ]]; then
+  if [[ "$had_previous" == 1 ]]; then
     echo "Обнаружена предыдущая установка."
     echo "MIGRATE — сохранить users.json и UUID; CLEAN — создать нового пользователя."
     read -r -p "Режим MIGRATE [m] / CLEAN [C]: " mode
@@ -1184,6 +1198,8 @@ TRANSPORTS
   fi
   if [[ "$SEL_HY2" == 1 ]]; then
     write_hysteria_config; install_hysteria_service; systemctl enable --now hysteria-server
+  elif [[ "$EXISTING_HY2" == 1 ]]; then
+    systemctl disable --now hysteria-server >/dev/null 2>&1 || true
   fi
   configure_firewall
   write_menu_binary
