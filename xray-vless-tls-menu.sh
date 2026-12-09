@@ -654,9 +654,17 @@ ensure_subscription_state() {
 }
 
 refresh_subscriptions() {
-  local token email file data links
+  local token email file data links stale_file stale_token
   install -d -m 0755 "$SUBS_ROOT/sub"
   [[ -s "$SUBS_STATE" ]] || return 0
+  # Revoke stale URLs from disk as soon as a token is removed or rotated.
+  while IFS= read -r stale_file; do
+    [[ -f "$stale_file" ]] || continue
+    stale_token="${stale_file##*/}"
+    if ! jq -e --arg t "$stale_token" '.subscriptions[]? | select(.token==$t)' "$SUBS_STATE" >/dev/null; then
+      rm -f -- "$stale_file"
+    fi
+  done < <(find "$SUBS_ROOT/sub" -mindepth 1 -maxdepth 1 -type f -print)
   # One token can belong to several imported users. Build one combined
   # subscription body per token to preserve old shared subscription links.
   while IFS= read -r token; do
@@ -943,7 +951,7 @@ show_client() {
     [[ -n "$line" ]] || continue
     printf '\nСсылка:\n%s\nQR:\n' "$line"; qrencode -t UTF8 "$line"
   done <<< "$links"
-  token="$(jq -r --arg e "$name" '.subscriptions[]? | select(.email==$e) | .token' "$SUBS_STATE" 2>/dev/null || true)"
+  token="$(jq -r --arg e "$name" '.subscriptions[]? | select(.email==$e) | .token' "$SUBS_STATE" 2>/dev/null | head -n1 || true)"
   [[ -n "$token" ]] && printf '\nПодписка:\nhttps://%s:%s/sub/%s\n' "$DOMAIN" "$SUBS_PORT" "$token"
 }
 show_status() {
