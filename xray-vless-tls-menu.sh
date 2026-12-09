@@ -172,6 +172,91 @@ ensure_xray_group() {
   if ! getent group xray >/dev/null 2>&1; then groupadd --system xray; fi
 }
 
+prepare_acme_webroot() {
+  local domain="$1"
+  local old_site="/etc/nginx/sites-available/xray-acme"
+  local old_link="/etc/nginx/sites-enabled/xray-acme"
+  install -d -m 0755 "$ACME_WEBROOT/.well-known/acme-challenge"
+  # Reuse the known xray-subscription ACME vhost only when its symlink and
+  # content prove ownership. Do not edit an unrelated web server.
+  if [[ -L "$old_link" && -f "$old_site" ]] \
+     && [[ "$(readlink -f "$old_link" 2>/dev/null || true)" == "$(readlink -f "$old_site" 2>/dev/null || true)" ]] \
+     && grep -Fq '# managed by xray-subscription' "$old_site" \
+     && grep -Fq "root $ACME_WEBROOT;" "$old_site" \
+     && grep -Fq '.well-known/acme-challenge' "$old_site"; then
+    info "Переиспользую существующий управляемый Nginx/ACME webroot: $ACME_WEBROOT"
+    return 0
+  fi
+  if port_in_use tcp 80; then
+    die "TCP/80 занят неизвестным веб-сервером. Автоматически его не меняю; сначала настрой доверенный ACME webroot."
+  fi
+  if [[ -e "$ACME_SITE" ]] && ! grep -Fq '# Managed by Xray Unified ACME' "$ACME_SITE"; then
+    die "Путь $ACME_SITE занят чужим Nginx-конфигом; не перезаписываю."
+  fi
+  [[ ! -e "$ACME_LINK" || -L "$ACME_LINK" ]] || die "Путь $ACME_LINK занят несимлинком; не перезаписываю."
+  cat > "$ACME_SITE" <<EOF
+# Managed by Xray Unified ACME
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $domain;
+    root $ACME_WEBROOT;
+    location ^~ /.well-known/acme-challenge/ {
+        default_type text/plain;
+        try_files \$uri =404;
+    }
+    location / { return 404; }
+}
+EOF
+  ln -sfn "$ACME_SITE" "$ACME_LINK"
+  nginx -t || die "nginx -t не прошёл после подготовки ACME webroot."
+  systemctl enable --now nginx
+  systemctl reload nginx
+}
+
+disable_managed_nginx_sites() {
+  local avail="/etc/nginx/sites-available" enabled="/etc/nginx/sites-enabled"
+  local name site link target changed=0
+  for name in xray-media-portal xray-mask xray-subscriptions framenest-placeholder; do
+    site="$avail/$name"; link="$enabled/$name"
+    [[ -L "$link" && -f "$site" ]] || continue
+    target="$(readlink -f "$link" 2>/dev/null || true)"
+    [[ -n "$target" && "$target" == "$(readlink -f "$site" 2>/dev/null || true)" ]] || continue
+    case "$name" in
+      xray-media-portal)
+        grep -Fq '# managed by xray-subscription (xray-media-portal)' "$site" || continue
+        ;;
+      xray-mask)
+        grep -Fq '# managed by xray-subscription (xray-mask)' "$site" || continue
+        ;;
+      xray-subscriptions)
+        { grep -Fq '# managed by xray-subscription (xray-subscriptions)' "$site"           || { grep -Fq 'root /var/www/xray-subscriptions;' "$site" && grep -Fq 'location /sub/' "$site"; }; } || continue
+        ;;
+      framenest-placeholder)
+        grep -Fq 'listen 127.0.0.1:8080;' "$site" && grep -Fq 'root /var/www/framenest;' "$site" || continue
+        ;;
+    esac
+    rm -f "$link"
+    changed=1
+    info "Отключён прежний принадлежащий Xray проекту Nginx vhost: $name (файл сохранён)."
+  done
+  if [[ "$changed" == 1 ]]; then
+    nginx -t || die "nginx -t не прошёл после отключения старых управляемых vhost."
+    systemctl reload nginx
+  fi
+}
+
+assert_listener_owner() {
+  local proto="$1" port="$2" owner="$3" lines
+  if [[ "$proto" == udp ]]; then
+    lines="$(ss -H -lunp 2>/dev/null | awk -v p=":$port" '$5 ~ (p "$")')"
+  else
+    lines="$(ss -H -ltnp 2>/dev/null | awk -v p=":$port" '$4 ~ (p "$")')"
+  fi
+  [[ -z "$lines" ]] && return 0
+  grep -Fq "(\"$owner\"" <<< "$lines" || die "$proto/$port занят другой службой; не буду перезаписывать её listener."
+}
+
 install_packages() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update
