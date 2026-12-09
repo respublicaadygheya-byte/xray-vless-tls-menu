@@ -112,6 +112,7 @@ backup_current() {
     "$HY2_BIN" "$NGINX_SITE" "$NGINX_LINK" "$SUBS_STATE" "$WEB_ROOT" "$SUBS_ROOT" "$ACME_WEBROOT" \
     "/etc/letsencrypt/live/$DOMAIN" "/etc/letsencrypt/archive/$DOMAIN" "/etc/letsencrypt/renewal/$DOMAIN.conf" \
     /etc/letsencrypt/renewal-hooks/deploy/xray-deploy.sh \
+    /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default \
     /etc/nginx/sites-available/xray-unified-acme /etc/nginx/sites-enabled/xray-unified-acme \
     /etc/nginx/sites-available/xray-acme /etc/nginx/sites-enabled/xray-acme \
     /etc/nginx/sites-available/xray-subscriptions /etc/nginx/sites-enabled/xray-subscriptions \
@@ -218,6 +219,21 @@ prepare_acme_webroot() {
     systemctl reload nginx
     info "Переиспользую проверенный Nginx/ACME webroot: $active_site"
   else
+    # Fresh Ubuntu installs start the stock Nginx welcome site on TCP/80.
+    # Disable only the package-default symlink when its destination and
+    # canonical default-server directives match the distro template.
+    local default_site="/etc/nginx/sites-available/default"
+    local default_link="/etc/nginx/sites-enabled/default"
+    if [[ -L "$default_link" && -f "$default_site" ]] \
+       && [[ "$(readlink -f "$default_link" 2>/dev/null || true)" == "$(readlink -f "$default_site" 2>/dev/null || true)" ]] \
+       && grep -Eq '^[[:space:]]*listen[[:space:]]+80[[:space:]]+default_server;' "$default_site" \
+       && grep -Fq 'root /var/www/html;' "$default_site" \
+       && grep -Fq 'server_name _;' "$default_site"; then
+      rm -f "$default_link"
+      nginx -t || die "Nginx отверг конфигурацию после отключения стандартной welcome-страницы."
+      systemctl reload nginx
+      info "Отключён только стандартный Nginx welcome-site; пользовательские vhost не менялись."
+    fi
     if port_in_use tcp 80; then
       die "TCP/80 занят неизвестным веб-сервером. Автоматически его не меняю; настрой доверенный ACME webroot."
     fi
