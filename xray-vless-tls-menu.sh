@@ -701,11 +701,11 @@ build_xray_config() {
     def clients($vision): [active[] | ({id:.uuid,email:.email} + (if $vision then {flow:"xtls-rprx-vision"} else {} end))];
     def stream($net):
       (if (if $net=="tcp" then $sec_tcp else $sec_xhttp end)=="reality" then
-        {network:(if $net=="tcp" then "raw" else $net end),security:"reality",
+        {method:(if $net=="tcp" then "raw" else $net end),security:"reality",
          realitySettings:{show:false,target:$target,serverNames:[$sni],
            privateKey:$priv,shortIds:(active | map(.short_id))}}
        else
-        {network:(if $net=="tcp" then "raw" else $net end),security:"tls",
+        {method:(if $net=="tcp" then "raw" else $net end),security:"tls",
          tlsSettings:{minVersion:"1.2",serverName:$domain,
            alpn:(if $net=="tcp" and $media==1 then ["http/1.1"] else ["h2","http/1.1"] end),
            rejectUnknownSni:true,
@@ -1154,13 +1154,13 @@ install_flow() {
     EXISTING_XHTTP="$(legacy_get sel_xhttp)"; EXISTING_XHTTP="${EXISTING_XHTTP:-0}"
     EXISTING_HY2="$(legacy_get sel_hy2)"; EXISTING_HY2="${EXISTING_HY2:-0}"
     if [[ -s "$CONFIG" ]]; then
-      [[ "$EXISTING_TCP" == 1 ]] || EXISTING_TCP="$(jq -r '[.inbounds[]? | select(.protocol=="vless" and (.streamSettings.network=="tcp" or .streamSettings.network=="raw"))] | if length>0 then 1 else 0 end' "$CONFIG" 2>/dev/null || echo 0)"
+      [[ "$EXISTING_TCP" == 1 ]] || EXISTING_TCP="$(jq -r '[.inbounds[]? | select(.protocol=="vless" and (.streamSettings.method=="raw" or .streamSettings.network=="tcp" or .streamSettings.network=="raw"))] | if length>0 then 1 else 0 end' "$CONFIG" 2>/dev/null || echo 0)"
       [[ "$EXISTING_XHTTP" == 1 ]] || EXISTING_XHTTP="$(jq -r '[.inbounds[]? | select(.protocol=="vless" and .streamSettings.network=="xhttp")] | if length>0 then 1 else 0 end' "$CONFIG" 2>/dev/null || echo 0)"
     fi
     if [[ -s "$HY2_CONFIG" || -x "$HY2_BIN" || "$(systemctl is-active hysteria-server 2>/dev/null || true)" == active ]]; then EXISTING_HY2=1; fi
     SECURITY="$(legacy_get security)"; SECURITY="${SECURITY:-tls}"
     SECURITY_TCP="$(legacy_get security_tcp)"; SECURITY_TCP="${SECURITY_TCP:-$SECURITY}"
-    SECURITY_XHTTP="$(legacy_get security_xhttp)"; SECURITY_XHTTP="${SECURITY_XHTTP:-reality}"
+    SECURITY_XHTTP="$(legacy_get security_xhttp)"; SECURITY_XHTTP="${SECURITY_XHTTP:-$SECURITY}"
     TCP_PORT="$(legacy_get tcp_port)"; TCP_PORT="${TCP_PORT:-443}"
     XHTTP_PORT="$(legacy_get xhttp_port)"; XHTTP_PORT="${XHTTP_PORT:-8444}"
     HY2_PORT="$(legacy_get hy2_port)"; HY2_PORT="${HY2_PORT:-443}"
@@ -1282,6 +1282,10 @@ TRANSPORTS
   if [[ "$SEL_TCP" == 1 && "$SEL_XHTTP" == 1 && "$TCP_PORT" == "$XHTTP_PORT" ]]; then die "VLESS TCP и XHTTP не могут использовать один TCP-порт."; fi
   if [[ "$SUBS_PORT" == "$TCP_PORT" || "$SUBS_PORT" == "$XHTTP_PORT" || "$SUBS_PORT" == 80 || "$SUBS_PORT" == 443 ]]; then
     die "Порт подписок должен быть отдельным, например 9443."
+  fi
+  if [[ "$SECURITY" == reality && "$REALITY_MODE" == local ]] \
+     && [[ "$MASK_LOCAL_PORT" == "$TCP_PORT" || "$MASK_LOCAL_PORT" == "$XHTTP_PORT" || "$MASK_LOCAL_PORT" == "$SUBS_PORT" ]]; then
+    die "Локальный REALITY fallback не должен совпадать с публичным TCP-портом."
   fi
 
   read -r -p "Включить FrameNest как локальную заглушку/портал? [Y/n]: " answer
