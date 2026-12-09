@@ -43,7 +43,7 @@ ACME_SITE="/etc/nginx/sites-available/xray-unified-acme"
 ACME_LINK="/etc/nginx/sites-enabled/xray-unified-acme"
 BACKUP_DIR="" INSTALL_COMMITTED=0
 REALITY_TARGET="" REALITY_SNI=""
-REALITY_PRIVATE="" REALITY_PUBLIC="" LEGACY_SHORT_ID="" LEGACY_SHORT_ID=""
+REALITY_PRIVATE="" REALITY_PUBLIC="" LEGACY_SHORT_ID=""
 FP="chrome" XHTTP_PATH="/"
 TCP_PORT=443 XHTTP_PORT=8443 HY2_PORT=443 SUBS_PORT=9443
 MEDIA_ENABLED=1 HY2_OBFS="no" HY2_OBFS_PASSWORD=""
@@ -186,25 +186,31 @@ prepare_acme_webroot() {
   local domain="$1"
   local old_site="/etc/nginx/sites-available/xray-acme"
   local old_link="/etc/nginx/sites-enabled/xray-acme"
+  local token body response
   install -d -m 0755 "$ACME_WEBROOT/.well-known/acme-challenge"
-  # Reuse the known xray-subscription ACME vhost only when its symlink and
-  # content prove ownership. Do not edit an unrelated web server.
+
+  # Reuse the old managed ACME vhost only when link ownership and its
+  # webroot/challenge configuration are proven. Update only its server_name.
   if [[ -L "$old_link" && -f "$old_site" ]] \
      && [[ "$(readlink -f "$old_link" 2>/dev/null || true)" == "$(readlink -f "$old_site" 2>/dev/null || true)" ]] \
      && grep -Fq '# managed by xray-subscription' "$old_site" \
      && grep -Fq "root $ACME_WEBROOT;" "$old_site" \
      && grep -Fq '.well-known/acme-challenge' "$old_site"; then
-    info "Переиспользую существующий управляемый Nginx/ACME webroot: $ACME_WEBROOT"
-    return 0
-  fi
-  if port_in_use tcp 80; then
-    die "TCP/80 занят неизвестным веб-сервером. Автоматически его не меняю; сначала настрой доверенный ACME webroot."
-  fi
-  if [[ -e "$ACME_SITE" ]] && ! grep -Fq '# Managed by Xray Unified ACME' "$ACME_SITE"; then
-    die "Путь $ACME_SITE занят чужим Nginx-конфигом; не перезаписываю."
-  fi
-  [[ ! -e "$ACME_LINK" || -L "$ACME_LINK" ]] || die "Путь $ACME_LINK занят несимлинком; не перезаписываю."
-  cat > "$ACME_SITE" <<EOF
+    if ! grep -Eq "^[[:space:]]*server_name[[:space:]]+$domain;" "$old_site"; then
+      sed -i -E "s|^[[:space:]]*server_name[[:space:]].*;|    server_name $domain;|" "$old_site"
+      nginx -t || die "Nginx отверг существующий ACME vhost после смены домена."
+      systemctl reload nginx
+    fi
+    info "Переиспользую проверенный Nginx/ACME webroot: $ACME_WEBROOT"
+  else
+    if port_in_use tcp 80; then
+      die "TCP/80 занят неизвестным веб-сервером. Автоматически его не меняю; настрой доверенный ACME webroot."
+    fi
+    if [[ -e "$ACME_SITE" ]] && ! grep -Fq '# Managed by Xray Unified ACME' "$ACME_SITE"; then
+      die "Путь $ACME_SITE занят чужим Nginx-конфигом; не перезаписываю."
+    fi
+    [[ ! -e "$ACME_LINK" || -L "$ACME_LINK" ]] || die "Путь $ACME_LINK занят несимлинком; не перезаписываю."
+    cat > "$ACME_SITE" <<EOF
 # Managed by Xray Unified ACME
 server {
     listen 80;
@@ -218,11 +224,23 @@ server {
     location / { return 404; }
 }
 EOF
-  ln -sfn "$ACME_SITE" "$ACME_LINK"
-  nginx -t || die "nginx -t не прошёл после подготовки ACME webroot."
-  systemctl enable --now nginx
-  systemctl reload nginx
+    ln -sfn "$ACME_SITE" "$ACME_LINK"
+    nginx -t || die "nginx -t не прошёл после подготовки ACME webroot."
+    systemctl enable --now nginx
+    systemctl reload nginx
+  fi
+
+  # Verify the exact HTTP-01 path before asking Certbot to modify any lineage.
+  token="xray-unified-check-$(openssl rand -hex 8)"
+  body="xray-unified-acme-ok"
+  printf '%s' "$body" > "$ACME_WEBROOT/.well-known/acme-challenge/$token"
+  response="$(curl -4 -fsS --connect-timeout 5 --max-time 10 \
+    --resolve "$domain:80:127.0.0.1" \
+    "http://$domain/.well-known/acme-challenge/$token" 2>/dev/null || true)"
+  rm -f "$ACME_WEBROOT/.well-known/acme-challenge/$token"
+  [[ "$response" == "$body" ]] || die "Проверка HTTP-01 webroot не прошла для $domain. Certbot не запускался."
 }
+
 
 disable_managed_nginx_sites() {
   local avail="/etc/nginx/sites-available" enabled="/etc/nginx/sites-enabled"
