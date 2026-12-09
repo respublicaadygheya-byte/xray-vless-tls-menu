@@ -43,7 +43,7 @@ ACME_SITE="/etc/nginx/sites-available/xray-unified-acme"
 ACME_LINK="/etc/nginx/sites-enabled/xray-unified-acme"
 BACKUP_DIR="" INSTALL_COMMITTED=0
 REALITY_TARGET="" REALITY_SNI=""
-REALITY_PRIVATE="" REALITY_PUBLIC=""
+REALITY_PRIVATE="" REALITY_PUBLIC="" LEGACY_SHORT_ID=""
 FP="chrome" XHTTP_PATH="/"
 TCP_PORT=443 XHTTP_PORT=8443 HY2_PORT=443 SUBS_PORT=9443
 MEDIA_ENABLED=1 HY2_OBFS="no" HY2_OBFS_PASSWORD=""
@@ -90,7 +90,7 @@ check_ubuntu() {
 port_in_use() {
   local proto="$1" port="$2"
   if [[ "$proto" == udp ]]; then
-    ss -H -lun 2>/dev/null | awk -v p=":$port" '$5 ~ (p "$") { found=1 } END { exit !found }'
+    ss -H -lun 2>/dev/null | awk -v p=":$port" '$4 ~ (p "$") { found=1 } END { exit !found }'
   else
     ss -H -ltn 2>/dev/null | awk -v p=":$port" '$4 ~ (p "$") { found=1 } END { exit !found }'
   fi
@@ -102,14 +102,16 @@ legacy_get() {
 
 backup_current() {
   local stamp src n=0 rel
-  stamp="$(date -u +%Y%m%d_%H%M%S)"
+  stamp="$(date -u +%Y%m%d_%H%M%S_%N)"
   BACKUP_DIR="$BACKUP_ROOT/$stamp"
   install -d -m 0700 "$BACKUP_DIR"
   : > "$BACKUP_DIR/manifest"
   : > "$BACKUP_DIR/absent"
   for src in "$CONFIG" "$USERS_FILE" "$ROOT_DIR/.keys" "$ROOT_DIR/.settings" \
     "$SETTINGS_FILE" "$KEYS_FILE" "$DOMAIN_FILE" "$TLS_DIR" "$HY2_CONFIG" \
-    "$HY2_BIN" "$NGINX_SITE" "$NGINX_LINK" "$SUBS_STATE" "$WEB_ROOT" "$SUBS_ROOT" \
+    "$HY2_BIN" "$NGINX_SITE" "$NGINX_LINK" "$SUBS_STATE" "$WEB_ROOT" "$SUBS_ROOT" "$ACME_WEBROOT" \
+    "/etc/letsencrypt/live/$DOMAIN" "/etc/letsencrypt/archive/$DOMAIN" "/etc/letsencrypt/renewal/$DOMAIN.conf" \
+    /etc/letsencrypt/renewal-hooks/deploy/xray-deploy.sh \
     /etc/nginx/sites-available/xray-unified-acme /etc/nginx/sites-enabled/xray-unified-acme \
     /etc/nginx/sites-available/xray-acme /etc/nginx/sites-enabled/xray-acme \
     /etc/nginx/sites-available/xray-subscriptions /etc/nginx/sites-enabled/xray-subscriptions \
@@ -128,6 +130,7 @@ backup_current() {
       printf '%s\n' "$src" >> "$BACKUP_DIR/absent"
     fi
   done
+  : > "$BACKUP_DIR/service-state"; : > "$BACKUP_DIR/service-active"
   for svc in xray hysteria-server nginx certbot.timer; do
     systemctl is-enabled "$svc" >/dev/null 2>&1 && echo "$svc enabled" >> "$BACKUP_DIR/service-state" || echo "$svc disabled" >> "$BACKUP_DIR/service-state"
     systemctl is-active --quiet "$svc" 2>/dev/null && echo "$svc" >> "$BACKUP_DIR/service-active" || true
@@ -164,7 +167,14 @@ rollback_install() {
     if [[ "$state" == enabled ]]; then systemctl enable "$svc" >/dev/null 2>&1 || true
     else systemctl disable "$svc" >/dev/null 2>&1 || true; fi
   done < "$BACKUP_DIR/service-state"
-  while IFS= read -r svc; do [[ -z "$svc" ]] || systemctl start "$svc" >/dev/null 2>&1 || true; done < "$BACKUP_DIR/service-active"
+  nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
+  for svc in xray hysteria-server nginx; do
+    if grep -Fxq "$svc" "$BACKUP_DIR/service-active"; then
+      systemctl start "$svc" >/dev/null 2>&1 || true
+    else
+      systemctl stop "$svc" >/dev/null 2>&1 || true
+    fi
+  done
   return 0
 }
 
@@ -249,7 +259,7 @@ disable_managed_nginx_sites() {
 assert_listener_owner() {
   local proto="$1" port="$2" owner="$3" lines
   if [[ "$proto" == udp ]]; then
-    lines="$(ss -H -lunp 2>/dev/null | awk -v p=":$port" '$5 ~ (p "$")')"
+    lines="$(ss -H -lunp 2>/dev/null | awk -v p=":$port" '$4 ~ (p "$")')"
   else
     lines="$(ss -H -ltnp 2>/dev/null | awk -v p=":$port" '$4 ~ (p "$")')"
   fi
@@ -368,6 +378,9 @@ load_legacy_reality() {
   target="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.target // .streamSettings.realitySettings.dest // empty' "$CONFIG" 2>/dev/null | head -n1)"
   sni="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.serverNames[0] // empty' "$CONFIG" 2>/dev/null | head -n1)"
   sid="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.shortIds[0] // empty' "$CONFIG" 2>/dev/null | head -n1)"
+  if [[ -z "$sid" && -f "$ROOT_DIR/.keys" ]]; then
+    sid="$(awk -F': ' '/^(shortsid|shortId):/ {print $2; exit}' "$ROOT_DIR/.keys")"
+  fi
   if [[ -n "$private" ]]; then
     out="$("$XRAY_BIN" x25519 -i "$private" 2>&1 || true)"
     REALITY_PRIVATE="$private"
@@ -378,13 +391,13 @@ load_legacy_reality() {
       chmod 0600 "$KEYS_FILE"
     fi
   fi
-  if [[ "$target" == 127.0.0.1:* || "$target" == localhost:* ]]; then
-    REALITY_MODE="local"; REALITY_TARGET="127.0.0.1:8444"
-  elif [[ -n "$target" ]]; then
+  if [[ -z "$REALITY_TARGET" && ( "$target" == 127.0.0.1:* || "$target" == localhost:* ) ]]; then
+    REALITY_MODE="local"; REALITY_TARGET="$target"; MASK_LOCAL_PORT="${target##*:}"
+  elif [[ -z "$REALITY_TARGET" && -n "$target" ]]; then
     REALITY_MODE="external"
     REALITY_TARGET="$(printf '%s' "$target" | sed 's/:443$//')"
   fi
-  [[ -z "$sni" ]] || REALITY_SNI="$sni"
+  [[ -n "$REALITY_SNI" || -z "$sni" ]] || REALITY_SNI="$sni"
   [[ -z "$sid" ]] || LEGACY_SHORT_ID="$sid"
 }
 
@@ -399,7 +412,9 @@ repair_users_file() {
     sid="$(jq -r '.short_id // empty' <<< "$line")"
     spx="$(jq -r '.spider_x // empty' <<< "$line")"
     status="$(jq -r '.status // "active"' <<< "$line")"
-    [[ "$sid" =~ ^[0-9a-f]{16}$ ]] || sid="$(random_hex 8)"
+    if [[ ! "$sid" =~ ^[0-9a-f]{16}$ ]]; then
+      if [[ -n "$LEGACY_SHORT_ID" ]]; then sid="$LEGACY_SHORT_ID"; else sid="$(random_hex 8)"; fi
+    fi
     [[ "$spx" =~ ^/[A-Za-z0-9._/-]{1,64}$ ]] || spx="/$(random_hex 6)"
     jq -cn --arg email "$email" --arg uuid "$uuid" --arg sid "$sid" \
       --arg spx "$spx" --arg status "$status" \
@@ -598,10 +613,11 @@ build_xray_config() {
        end)
       + (if $net=="xhttp" then {xhttpSettings:{path:$path,host:$domain,mode:"auto"}} else {} end);
     ($old[0] // {}) as $previous
-    | {
+    | $previous + {
       log:($previous.log // {loglevel:"warning"}),
       inbounds:
-        ((if $tcp==1 then [{
+        (([($previous.inbounds // [])[]? | select(.protocol != "vless" or ((.streamSettings.network // "") != "tcp" and (.streamSettings.network // "") != "raw" and (.streamSettings.network // "") != "xhttp"))])
+        + (if $tcp==1 then [{
           tag:"vless-tcp",listen:"0.0.0.0",port:$tp,protocol:"vless",
           settings:({clients:clients($sec_tcp=="reality"),decryption:"none"}
             + (if $sec_tcp=="tls" and $media==1 then {fallbacks:[{dest:"127.0.0.1:8080"}]} else {} end)),
@@ -700,7 +716,7 @@ EOF
   if [[ "$SECURITY" == reality && "$REALITY_MODE" == local ]]; then
     cat >> "$NGINX_SITE" <<EOF
 server {
-    listen 127.0.0.1:$MASK_LOCAL_PORT ssl;
+    listen 127.0.0.1:$MASK_LOCAL_PORT ssl http2;
     server_name $DOMAIN;
     root $WEB_ROOT;
     index index.html;
@@ -896,15 +912,19 @@ run_cascade_setup() { [[ -x "$CASCADE_SETUP" ]] || { warn "Модуль каск
 run_geo_update() { [[ -x "$CASCADE_GEO_UPDATE" ]] || { warn "Модуль geo не найден."; return 1; }; bash "$CASCADE_GEO_UPDATE"; }
 update_hysteria() {
   [[ "$SEL_HY2" == 1 ]] || { warn "Hysteria2 не выбрана."; return 1; }
+  local committed="$INSTALL_COMMITTED"
+  INSTALL_COMMITTED=0
   backup_current; install_hysteria_binary; write_hysteria_config
   systemctl restart hysteria-server
   systemctl is-active --quiet hysteria-server || die "Hysteria2 не запустилась после обновления."
+  INSTALL_COMMITTED="$committed"
   info "Hysteria2 обновлена; служба активна."
 }
 start_services() {
-  [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 ]] && systemctl start xray
-  [[ "$SEL_HY2" == 1 ]] && systemctl start hysteria-server
+  if [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 ]]; then systemctl start xray; fi
+  if [[ "$SEL_HY2" == 1 ]]; then systemctl start hysteria-server; fi
   systemctl start nginx
+  return 0
 }
 stop_services() {
   [[ "$SEL_HY2" == 1 ]] && systemctl stop hysteria-server || true
@@ -1097,7 +1117,7 @@ TRANSPORTS
   TCP_PORT="${TCP_PORT:-443}"; XHTTP_PORT="${XHTTP_PORT:-8444}"
   HY2_PORT="${HY2_PORT:-443}"; SUBS_PORT="${SUBS_PORT:-9443}"
   if [[ "$SEL_TCP" == 1 ]]; then read -r -p "TCP-порт VLESS TCP [443]: " choice; [[ -n "$choice" ]] && TCP_PORT="$choice"; fi
-  if [[ "$SEL_XHTTP" == 1 ]]; then read -r -p "TCP-порт VLESS XHTTP [8443]: " choice; [[ -n "$choice" ]] && XHTTP_PORT="$choice"; fi
+  if [[ "$SEL_XHTTP" == 1 ]]; then read -r -p "TCP-порт VLESS XHTTP [$XHTTP_PORT]: " choice; [[ -n "$choice" ]] && XHTTP_PORT="$choice"; fi
   if [[ "$SEL_HY2" == 1 ]]; then read -r -p "UDP-порт Hysteria2 [443]: " choice; [[ -n "$choice" ]] && HY2_PORT="$choice"; fi
   read -r -p "Порт подписок HTTPS [9443]: " choice; [[ -n "$choice" ]] && SUBS_PORT="$choice"
   for p in "$TCP_PORT" "$XHTTP_PORT" "$HY2_PORT" "$SUBS_PORT"; do
