@@ -108,7 +108,7 @@ backup_current() {
   : > "$BACKUP_DIR/manifest"
   : > "$BACKUP_DIR/absent"
   for src in "$CONFIG" "$USERS_FILE" "$ROOT_DIR/.keys" "$ROOT_DIR/.settings" \
-    "$SETTINGS_FILE" "$KEYS_FILE" "$DOMAIN_FILE" "$TLS_DIR" "$HY2_CONFIG" \
+    "$SETTINGS_FILE" "$KEYS_FILE" "$DOMAIN_FILE" "$TLS_DIR" "$HY2_CONFIG" "$ROOT_DIR/subscriptions" "$ROOT_DIR/subscription-domain" "$ROOT_DIR/subscription-scheme" \
     "$HY2_BIN" "$NGINX_SITE" "$NGINX_LINK" "$SUBS_STATE" "$WEB_ROOT" "$SUBS_ROOT" "$ACME_WEBROOT" \
     "/etc/letsencrypt/live/$DOMAIN" "/etc/letsencrypt/archive/$DOMAIN" "/etc/letsencrypt/renewal/$DOMAIN.conf" \
     /etc/letsencrypt/renewal-hooks/deploy/xray-deploy.sh \
@@ -581,25 +581,66 @@ generate_client_links() {
 }
 subscription_content() { generate_client_links "$1" | base64 -w0; }
 ensure_subscription_state() {
-  local email token tmp
-  install -d -m 0700 "$(dirname "$SUBS_STATE")"; install -d -m 0755 "$SUBS_ROOT/sub"
-  [[ -s "$SUBS_STATE" ]] || jq -n '{subscriptions:[]}' > "$SUBS_STATE"
+  local email token tmp legacy uuid
+  install -d -m 0700 "$(dirname "$SUBS_STATE")"
+  install -d -m 0755 "$SUBS_ROOT/sub"
+  if [[ ! -s "$SUBS_STATE" ]]; then
+    jq -n '{subscriptions:[]}' > "$SUBS_STATE"
+    # Import legacy subscription tokens from xray-subscription. A legacy token
+    # may contain several users; retain that shared token instead of silently
+    # invalidating the users' existing subscription URLs.
+    if [[ -d "$ROOT_DIR/subscriptions" ]]; then
+      for legacy in "$ROOT_DIR"/subscriptions/*; do
+        [[ -f "$legacy" ]] || continue
+        token="$(jq -r '.token // empty' "$legacy" 2>/dev/null || true)"
+        [[ -n "$token" ]] || token="$(basename "$legacy")"
+        [[ "$token" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || continue
+        while IFS= read -r uuid; do
+          [[ -n "$uuid" ]] || continue
+          email="$(jq -r --arg u "$uuid" '.clients[]? | select(.uuid==$u) | .email' "$USERS_FILE" | head -n1)"
+          [[ -n "$email" ]] || continue
+          jq -e --arg e "$email" --arg t "$token" \
+            '.subscriptions[]? | select(.email==$e and .token==$t)' "$SUBS_STATE" >/dev/null && continue
+          tmp="$(mktemp)"
+          jq --arg e "$email" --arg t "$token" \
+            '.subscriptions += [{email:$e,token:$t}]' "$SUBS_STATE" > "$tmp"
+          mv -f "$tmp" "$SUBS_STATE"
+        done < <(jq -r '.clients[]?.uuid // empty' "$legacy" 2>/dev/null || true)
+      done
+    fi
+  fi
+  # Ensure every active user has at least one subscription membership.
   while IFS= read -r email; do
     jq -e --arg e "$email" '.subscriptions[]? | select(.email==$e)' "$SUBS_STATE" >/dev/null && continue
     token="$(random_hex 16)"; tmp="$(mktemp)"
-    jq --arg e "$email" --arg t "$token" '.subscriptions += [{email:$e,token:$t}]' "$SUBS_STATE" > "$tmp"
+    jq --arg e "$email" --arg t "$token" \
+      '.subscriptions += [{email:$e,token:$t}]' "$SUBS_STATE" > "$tmp"
     mv -f "$tmp" "$SUBS_STATE"
   done < <(jq -r '.clients[]? | select((.status // "active")=="active") | .email' "$USERS_FILE")
-  chmod 0600 "$SUBS_STATE"; refresh_subscriptions
+  chmod 0600 "$SUBS_STATE"
+  refresh_subscriptions
 }
+
 refresh_subscriptions() {
-  local email token file data
+  local token email file data links
   install -d -m 0755 "$SUBS_ROOT/sub"
   [[ -s "$SUBS_STATE" ]] || return 0
-  while IFS=$'\t' read -r email token; do
-    file="$SUBS_ROOT/sub/$token"; data="$(subscription_content "$email")"
-    printf '%s\n' "$data" > "$file.tmp"; chmod 0644 "$file.tmp"; mv -f "$file.tmp" "$file"
-  done < <(jq -r '.subscriptions[]? | [.email,.token] | @tsv' "$SUBS_STATE")
+  # One token can belong to several imported users. Build one combined
+  # subscription body per token to preserve old shared subscription links.
+  while IFS= read -r token; do
+    [[ -n "$token" ]] || continue
+    file="$SUBS_ROOT/sub/$token"
+    data=""
+    while IFS= read -r email; do
+      links="$(generate_client_links "$email")"
+      [[ -n "$links" ]] || continue
+      if [[ -n "$data" ]]; then data+=$'\n'; fi
+      data+="$links"
+    done < <(jq -r --arg t "$token" '.subscriptions[]? | select(.token==$t) | .email' "$SUBS_STATE")
+    printf '%s' "$data" | base64 -w0 > "$file.tmp"
+    chmod 0644 "$file.tmp"
+    mv -f "$file.tmp" "$file"
+  done < <(jq -r '.subscriptions[]?.token' "$SUBS_STATE" | sort -u)
 }
 
 build_xray_config() {
