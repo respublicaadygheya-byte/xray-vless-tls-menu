@@ -35,7 +35,8 @@ CASCADE_GEO_UPDATE="$CASCADE_LIB/renew-geo.sh"
 
 DOMAIN="" EMAIL=""
 SEL_TCP=0 SEL_XHTTP=0 SEL_HY2=0
-SECURITY="reality" REALITY_MODE="local"
+SECURITY="reality" SECURITY_TCP="reality" SECURITY_XHTTP="reality"
+REALITY_MODE="local" MASK_LOCAL_PORT=8445
 REALITY_TARGET="" REALITY_SNI=""
 REALITY_PRIVATE="" REALITY_PUBLIC=""
 FP="chrome" XHTTP_PATH="/"
@@ -102,6 +103,10 @@ backup_current() {
   done
   printf '%s\n' "$backup_dir" > "$BACKUP_ROOT/.last"
   info "Резервная копия: $backup_dir ($n объектов)"
+}
+
+ensure_xray_group() {
+  if ! getent group xray >/dev/null 2>&1; then groupadd --system xray; fi
 }
 
 install_packages() {
@@ -180,10 +185,10 @@ install_certificate() {
     install -m 0644 "$lineage/fullchain.pem" "$CERT_FILE"
     install -m 0640 "$lineage/privkey.pem" "$KEY_FILE"
   else
-    port_in_use tcp 80 && die "TCP/80 занят. Освободи порт для HTTP-01 или настрой существующий ACME webroot."
-    certbot certonly --standalone --preferred-challenges http -d "$domain" \
+    prepare_acme_webroot "$domain"
+    certbot certonly --webroot -w "$ACME_WEBROOT" -d "$domain" \
       --email "$email" --agree-tos --non-interactive --keep-until-expiring \
-      || die "Certbot не смог выпустить сертификат для $domain."
+      || die "Certbot не смог выпустить сертификат для $domain через webroot."
     install -m 0644 "$lineage/fullchain.pem" "$CERT_FILE"
     install -m 0640 "$lineage/privkey.pem" "$KEY_FILE"
   fi
@@ -286,16 +291,17 @@ save_settings() {
   tmp="$(mktemp "$ROOT_DIR/.unified.XXXXXX")"
   jq -n \
     --arg domain "$DOMAIN" --arg email "$EMAIL" \
-    --arg security "$SECURITY" --arg reality_mode "$REALITY_MODE" \
-    --arg reality_target "$REALITY_TARGET" --arg reality_sni "$REALITY_SNI" \
-    --arg fp "$FP" --arg xhttp_path "$XHTTP_PATH" \
+    --arg security "$SECURITY" --arg security_tcp "$SECURITY_TCP" --arg security_xhttp "$SECURITY_XHTTP" \
+    --arg reality_mode "$REALITY_MODE" --arg reality_target "$REALITY_TARGET" --arg reality_sni "$REALITY_SNI" \
+    --arg fp "$FP" --arg xhttp_path "$XHTTP_PATH" --argjson mask_local_port "$MASK_LOCAL_PORT" \
     --argjson tcp "$SEL_TCP" --argjson xhttp "$SEL_XHTTP" --argjson hy2 "$SEL_HY2" \
     --argjson tcp_port "$TCP_PORT" --argjson xhttp_port "$XHTTP_PORT" \
     --argjson hy2_port "$HY2_PORT" --argjson subs_port "$SUBS_PORT" \
     --argjson media "$MEDIA_ENABLED" --arg hy2_obfs "$HY2_OBFS" \
     --arg hy2_obfs_password "$HY2_OBFS_PASSWORD" \
     '{domain:$domain,email:$email,security:$security,reality_mode:$reality_mode,
-      reality_target:$reality_target,reality_sni:$reality_sni,fp:$fp,
+      security_tcp:$security_tcp,security_xhttp:$security_xhttp,
+      reality_target:$reality_target,reality_sni:$reality_sni,mask_local_port:$mask_local_port,fp:$fp,
       xhttp_path:$xhttp_path,tcp:$tcp,xhttp:$xhttp,hy2:$hy2,
       tcp_port:$tcp_port,xhttp_port:$xhttp_port,hy2_port:$hy2_port,
       subs_port:$subs_port,media:$media,hy2_obfs:$hy2_obfs,
@@ -309,9 +315,12 @@ load_settings() {
   DOMAIN="$(jq -r '.domain // empty' "$SETTINGS_FILE")"
   EMAIL="$(jq -r '.email // empty' "$SETTINGS_FILE")"
   SECURITY="$(jq -r '.security // "tls"' "$SETTINGS_FILE")"
+  SECURITY_TCP="$(jq -r '.security_tcp // .security // "tls"' "$SETTINGS_FILE")"
+  SECURITY_XHTTP="$(jq -r '.security_xhttp // .security // "tls"' "$SETTINGS_FILE")"
   REALITY_MODE="$(jq -r '.reality_mode // "local"' "$SETTINGS_FILE")"
   REALITY_TARGET="$(jq -r '.reality_target // empty' "$SETTINGS_FILE")"
   REALITY_SNI="$(jq -r '.reality_sni // empty' "$SETTINGS_FILE")"
+  MASK_LOCAL_PORT="$(jq -r '.mask_local_port // 8445' "$SETTINGS_FILE")"
   FP="$(jq -r '.fp // "chrome"' "$SETTINGS_FILE")"
   XHTTP_PATH="$(jq -r '.xhttp_path // "/"' "$SETTINGS_FILE")"
   SEL_TCP="$(jq -r '.tcp // 0' "$SETTINGS_FILE")"
@@ -353,7 +362,9 @@ build_vless_link() {
   sid="$(jq -er --arg e "$email" '.clients[] | select(.email==$e) | .short_id' "$USERS_FILE")"
   spx="$(jq -er --arg e "$email" '.clients[] | select(.email==$e) | .spider_x' "$USERS_FILE")"
   name="$(urlencode "$email")"
-  if [[ "$SECURITY" == reality ]]; then
+  local security="$SECURITY_TCP"
+  [[ "$net" != xhttp ]] || security="$SECURITY_XHTTP"
+  if [[ "$security" == reality ]]; then
     sni="$(urlencode "$REALITY_SNI")"
     q="encryption=none&security=reality&sni=$sni&fp=$FP&pbk=$(urlencode "$REALITY_PUBLIC")&sid=$sid&spx=$(urlencode "$spx")"
     [[ "$net" != tcp ]] || q="$q&flow=xtls-rprx-vision"
@@ -378,9 +389,10 @@ build_hy2_link() {
 }
 generate_client_links() {
   local email="$1"
-  [[ "$SEL_TCP" == 1 ]] && build_vless_link "$email" tcp
-  [[ "$SEL_XHTTP" == 1 ]] && build_vless_link "$email" xhttp
-  [[ "$SEL_HY2" == 1 ]] && build_hy2_link "$email"
+  if [[ "$SEL_TCP" == 1 ]]; then build_vless_link "$email" tcp; fi
+  if [[ "$SEL_XHTTP" == 1 ]]; then build_vless_link "$email" xhttp; fi
+  if [[ "$SEL_HY2" == 1 ]]; then build_hy2_link "$email"; fi
+  return 0
 }
 subscription_content() { generate_client_links "$1" | base64 -w0; }
 ensure_subscription_state() {
@@ -413,7 +425,8 @@ build_xray_config() {
   jq -n \
     --slurpfile old "$old" --argjson users "$users_json" \
     --arg domain "$DOMAIN" --arg cert "$CERT_FILE" --arg key "$KEY_FILE" \
-    --arg sec "$SECURITY" --arg target "$REALITY_TARGET" --arg sni "$REALITY_SNI" \
+    --arg sec_tcp "$SECURITY_TCP" --arg sec_xhttp "$SECURITY_XHTTP" \
+    --arg target "$REALITY_TARGET" --arg sni "$REALITY_SNI" \
     --arg priv "$REALITY_PRIVATE" --arg path "$XHTTP_PATH" \
     --argjson tcp "$SEL_TCP" --argjson xhttp "$SEL_XHTTP" \
     --argjson tp "$TCP_PORT" --argjson xp "$XHTTP_PORT" \
@@ -421,7 +434,7 @@ build_xray_config() {
     def active: [$users.clients[] | select((.status // "active")=="active")];
     def clients($vision): [active[] | ({id:.uuid,email:.email} + (if $vision then {flow:"xtls-rprx-vision"} else {} end))];
     def stream($net):
-      (if $sec=="reality" then
+      (if (if $net=="tcp" then $sec_tcp else $sec_xhttp end)=="reality" then
         {network:$net,security:"reality",
          realitySettings:{show:false,target:$target,serverNames:[$sni],
            privateKey:$priv,shortIds:(active | map(.short_id))}}
@@ -439,8 +452,8 @@ build_xray_config() {
       inbounds:
         ((if $tcp==1 then [{
           tag:"vless-tcp",listen:"0.0.0.0",port:$tp,protocol:"vless",
-          settings:({clients:clients($sec=="reality"),decryption:"none"}
-            + (if $sec=="tls" and $media==1 then {fallbacks:[{dest:"127.0.0.1:8080"}]} else {} end)),
+          settings:({clients:clients($sec_tcp=="reality"),decryption:"none"}
+            + (if $sec_tcp=="tls" and $media==1 then {fallbacks:[{dest:"127.0.0.1:8080"}]} else {} end)),
           streamSettings:stream("tcp"),
           sniffing:{enabled:true,destOverride:["http","tls"]}
         }] else [] end)
@@ -475,7 +488,8 @@ apply_xray_config() {
 }
 write_hysteria_config() {
   local tmp
-  tmp="$(mktemp "$HY2_DIR/config.XXXXXX")"; install -d -m 0750 "$HY2_DIR"
+  install -d -m 0750 "$HY2_DIR"
+  tmp="$(mktemp "$HY2_DIR/config.XXXXXX")"
   {
     printf 'listen: :%s\n' "$HY2_PORT"
     printf 'tls:\n  cert: %s\n  key: %s\n' "$HY2_DIR/cert.pem" "$HY2_DIR/key.pem"
@@ -532,7 +546,7 @@ EOF
   if [[ "$SECURITY" == reality && "$REALITY_MODE" == local ]]; then
     cat >> "$NGINX_SITE" <<EOF
 server {
-    listen 127.0.0.1:8444 ssl;
+    listen 127.0.0.1:$MASK_LOCAL_PORT ssl;
     server_name $DOMAIN;
     root $WEB_ROOT;
     index index.html;
@@ -672,7 +686,7 @@ MASK
     3)
       read -r -p "Режим [1 — локальный сайт, 2 — внешний target]: " value
       case "$value" in
-        1) REALITY_MODE=local; REALITY_TARGET="127.0.0.1:8444"; REALITY_SNI="$DOMAIN" ;;
+        1) REALITY_MODE=local; REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"; REALITY_SNI="$DOMAIN" ;;
         2)
           REALITY_MODE=external
           read -r -p "Внешний target (домен без порта): " REALITY_TARGET
@@ -840,7 +854,7 @@ TRANSPORTS
     if [[ "$choice" == 1 ]]; then SECURITY="tls"; else SECURITY="reality"; fi
   fi
 
-  REALITY_MODE="local"; REALITY_TARGET="127.0.0.1:8444"; REALITY_SNI="$DOMAIN"
+  REALITY_MODE="local"; REALITY_TARGET="127.0.0.1:$MASK_LOCAL_PORT"; REALITY_SNI="$DOMAIN"
   if [[ "$SECURITY" == reality ]]; then
     echo "REALITY target: 1) локальный сайт FrameNest  2) внешний HTTPS-сайт"
     read -r -p "Режим [1]: " choice
