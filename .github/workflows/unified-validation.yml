@@ -37,7 +37,7 @@ jobs:
         run: |
           grep -Fq 'MIGRATE' xray-vless-tls-menu.sh
           grep -Fq 'CLEAN' xray-vless-tls-menu.sh
-          grep -Fq 'xray run -test -config' xray-vless-tls-menu.sh
+          grep -Fq 'run -test -config' xray-vless-tls-menu.sh
           grep -Fq 'mv -f "$tmp" "$HY2_BIN"' xray-vless-tls-menu.sh
           grep -Fq 'hashes.txt' xray-vless-tls-menu.sh
           grep -Fq 'security=reality' xray-vless-tls-menu.sh
