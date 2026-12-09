@@ -792,7 +792,10 @@ EOF
 
 configure_nginx() {
   disable_managed_nginx_sites
-  [[ ! -e "$NGINX_SITE" || -f "$NGINX_SITE" && grep -Fq '# Managed by Xray Unified' "$NGINX_SITE" ]] || die "Путь $NGINX_SITE уже занят неизвестным Nginx-конфигом."
+  if [[ -e "$NGINX_SITE" ]]; then
+    [[ -f "$NGINX_SITE" ]] && grep -Fq '# Managed by Xray Unified' "$NGINX_SITE" \
+      || die "Путь $NGINX_SITE уже занят неизвестным Nginx-конфигом."
+  fi
   [[ ! -e "$NGINX_LINK" || -L "$NGINX_LINK" ]] || die "Путь $NGINX_LINK занят несимлинком; не перезаписываю."
   local source_file="$SCRIPT_DIR/site/index.html"
   install -d -m 0755 "$WEB_ROOT" "$SUBS_ROOT/sub"
