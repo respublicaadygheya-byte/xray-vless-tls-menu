@@ -325,8 +325,11 @@ install_packages() {
     ca-certificates curl jq openssl python3 qrencode iproute2 nginx certbot
 }
 install_xray() {
-  [[ -x "$XRAY_BIN" ]] && return 0
-  info "Устанавливаю Xray-core $XRAY_VERSION из официального репозитория"
+  # A previous failed run may have rolled back the systemd unit while leaving
+  # the package-managed binary in place. Re-run the official installer unless
+  # both the executable and a discoverable xray.service are present.
+  if [[ -x "$XRAY_BIN" ]] && systemctl cat xray >/dev/null 2>&1; then return 0; fi
+  info "Устанавливаю/восстанавливаю Xray-core $XRAY_VERSION и systemd unit из официального репозитория"
   bash -c "$(curl -4 -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
     https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install --version "$XRAY_VERSION" \
     || die "Установщик Xray завершился с ошибкой. Проверь доступ VPS к GitHub; при необходимости используй поддерживаемый Xray-install параметр --proxy."
