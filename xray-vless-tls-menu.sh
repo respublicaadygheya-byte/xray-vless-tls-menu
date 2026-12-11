@@ -429,7 +429,7 @@ generate_reality_keys() {
     normalized="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]()')"
     case "$normalized" in
       privatekey) REALITY_PRIVATE="$value" ;;
-      publickey|password) REALITY_PUBLIC="$value" ;;
+      publickey|password|passwordpublickey) REALITY_PUBLIC="$value" ;;
     esac
   done <<< "$out"
   [[ -n "$REALITY_PRIVATE" && -n "$REALITY_PUBLIC" ]] || die "Не удалось разобрать вывод xray x25519 (ожидались PrivateKey/Private key и Password (PublicKey)/Password/PublicKey)."
