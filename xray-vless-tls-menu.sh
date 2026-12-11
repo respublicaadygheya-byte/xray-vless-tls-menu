@@ -452,7 +452,7 @@ load_legacy_reality() {
   if [[ -n "$private" ]]; then
     out="$("$XRAY_BIN" x25519 -i "$private" 2>&1 || true)"
     REALITY_PRIVATE="$private"
-    REALITY_PUBLIC="$(awk -F': ' '/^(Password|PublicKey|Public key):/ {print $NF; exit}' <<< "$out")"
+    REALITY_PUBLIC="$(awk -F': ' '/^(Password( \\(PublicKey\\))?|PublicKey|Public key):/ {print $NF; exit}' <<< "$out")"
     if [[ -n "$REALITY_PUBLIC" ]]; then
       jq -n --arg private "$REALITY_PRIVATE" --arg public "$REALITY_PUBLIC" \
         '{private_key:$private,public_key:$public}' > "$KEYS_FILE"
