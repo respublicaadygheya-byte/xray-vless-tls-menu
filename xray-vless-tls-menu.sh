@@ -267,7 +267,7 @@ EOF
   token="xray-unified-check-$(openssl rand -hex 8)"
   body="xray-unified-acme-ok"
   printf '%s' "$body" > "$ACME_WEBROOT/.well-known/acme-challenge/$token"
-  response="$(curl -4 -fsS --connect-timeout 5 --max-time 10 \
+  response="$(curl -4 --noproxy '*' -fsS --connect-timeout 5 --max-time 10 \
     --resolve "$domain:80:127.0.0.1" \
     "http://$domain/.well-known/acme-challenge/$token" 2>/dev/null || true)"
   rm -f "$ACME_WEBROOT/.well-known/acme-challenge/$token"
