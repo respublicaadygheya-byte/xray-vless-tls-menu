@@ -1171,7 +1171,7 @@ install_flow() {
     SECURITY_TCP="$(legacy_get security_tcp)"; SECURITY_TCP="${SECURITY_TCP:-$SECURITY}"
     SECURITY_XHTTP="$(legacy_get security_xhttp)"; SECURITY_XHTTP="${SECURITY_XHTTP:-$SECURITY}"
     TCP_PORT="$(legacy_get tcp_port)"; TCP_PORT="${TCP_PORT:-443}"
-    XHTTP_PORT="$(legacy_get xhttp_port)"; XHTTP_PORT="${XHTTP_PORT:-8444}"
+    XHTTP_PORT="$(legacy_get xhttp_port)"; XHTTP_PORT="${XHTTP_PORT:-8443}"
     HY2_PORT="$(legacy_get hy2_port)"; HY2_PORT="${HY2_PORT:-443}"
     SUBS_PORT="$(legacy_get subs_port)"; SUBS_PORT="${SUBS_PORT:-9443}"
     MASK_LOCAL_PORT="$(legacy_get mask_local_port)"; MASK_LOCAL_PORT="${MASK_LOCAL_PORT:-8445}"
