@@ -1140,7 +1140,9 @@ parse_transports() {
       4) SEL_TCP=1; SEL_XHTTP=1; SEL_HY2=1 ;;
       *) return 1 ;;
     esac
-  done < <(printf '%s' "$raw" | tr ',' '\n')
+  # read returns a non-zero status on the final unterminated line.
+  # Emit a newline so a single choice (including "4") is always processed.
+  done < <(printf '%s\n' "$raw" | tr ',' '\n')
   [[ "$SEL_TCP" == 1 || "$SEL_XHTTP" == 1 || "$SEL_HY2" == 1 ]]
 }
 
