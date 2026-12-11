@@ -1180,9 +1180,15 @@ install_flow() {
     FP="$(legacy_get fp)"; FP="${FP:-chrome}"
     HY2_OBFS="$(legacy_get hy2_obfs)"; HY2_OBFS="${HY2_OBFS:-no}"
     HY2_OBFS_PASSWORD="$(legacy_get hy2_obfs_password)"
-    local legacy_target legacy_sni
-    legacy_target="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.target // .streamSettings.realitySettings.dest // empty' "$CONFIG" 2>/dev/null | head -n1)"
-    legacy_sni="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.serverNames[0] // empty' "$CONFIG" 2>/dev/null | head -n1)"
+    local legacy_target="" legacy_sni=""
+    # A fresh install has no config.json yet. Do not run jq against a missing
+    # file: with pipefail + set -e, that would terminate the installer silently.
+    if [[ -s "$CONFIG" ]]; then
+      legacy_target="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.target // .streamSettings.realitySettings.dest // empty' "$CONFIG" 2>/dev/null | head -n1)" \
+        || die "Не удалось прочитать старый REALITY target из $CONFIG."
+      legacy_sni="$(jq -r '.inbounds[]? | .streamSettings.realitySettings.serverNames[0] // empty' "$CONFIG" 2>/dev/null | head -n1)" \
+        || die "Не удалось прочитать старый REALITY SNI из $CONFIG."
+    fi
     if [[ -n "$legacy_target" ]]; then
       if [[ "$legacy_target" == 127.0.0.1:* || "$legacy_target" == localhost:* ]]; then
         REALITY_MODE=local; REALITY_TARGET="$legacy_target"; MASK_LOCAL_PORT="${legacy_target##*:}"
