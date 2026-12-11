@@ -413,11 +413,26 @@ install_certificate() {
 }
 
 generate_reality_keys() {
-  local out
+  local out line label value normalized
   out="$("$XRAY_BIN" x25519 2>&1)" || die "Не удалось сгенерировать X25519-ключи."
-  REALITY_PRIVATE="$(awk -F': ' '/^(PrivateKey|Private key):/ {print $NF; exit}' <<< "$out")"
-  REALITY_PUBLIC="$(awk -F': ' '/^(Password|PublicKey|Public key):/ {print $NF; exit}' <<< "$out")"
-  [[ -n "$REALITY_PRIVATE" && -n "$REALITY_PUBLIC" ]] || die "Не удалось разобрать вывод xray x25519."
+  REALITY_PRIVATE=""
+  REALITY_PUBLIC=""
+  # Xray 26.x emits "PrivateKey:" and "Password (PublicKey):".
+  # Older releases used "Private key:" / "Public key:"; v25.x used "Password:".
+  # Split at the first colon so labels and values need not contain a space.
+  while IFS= read -r line; do
+    [[ "$line" == *:* ]] || continue
+    label="${line%%:*}"
+    value="${line#*:}"
+    value="${value#" ${value%%[![:space:]]*}"}"
+    value="${value%" ${value##*[![:space:]]}"}"
+    normalized="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]()')"
+    case "$normalized" in
+      privatekey) REALITY_PRIVATE="$value" ;;
+      publickey|password) REALITY_PUBLIC="$value" ;;
+    esac
+  done <<< "$out"
+  [[ -n "$REALITY_PRIVATE" && -n "$REALITY_PUBLIC" ]] || die "Не удалось разобрать вывод xray x25519 (ожидались PrivateKey/Private key и Password (PublicKey)/Password/PublicKey)."
   jq -n --arg private "$REALITY_PRIVATE" --arg public "$REALITY_PUBLIC" \
     '{private_key:$private,public_key:$public}' > "$KEYS_FILE"
   chmod 0600 "$KEYS_FILE"
