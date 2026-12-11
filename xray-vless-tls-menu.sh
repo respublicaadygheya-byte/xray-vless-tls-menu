@@ -231,7 +231,9 @@ prepare_acme_webroot() {
        && grep -Fq 'server_name _;' "$default_site"; then
       rm -f "$default_link"
       nginx -t || die "Nginx отверг конфигурацию после отключения стандартной welcome-страницы."
-      systemctl reload nginx
+      # Restart rather than reload: old Nginx workers can gracefully retain
+      # the previous listening socket while existing connections drain.
+      systemctl restart nginx
       info "Отключён только стандартный Nginx welcome-site; пользовательские vhost не менялись."
     fi
     if port_in_use tcp 80; then
@@ -326,7 +328,8 @@ install_xray() {
   [[ -x "$XRAY_BIN" ]] && return 0
   info "Устанавливаю Xray-core $XRAY_VERSION из официального репозитория"
   bash -c "$(curl -4 -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
-    https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install --version "$XRAY_VERSION"
+    https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install --version "$XRAY_VERSION" \
+    || die "Установщик Xray завершился с ошибкой. Проверь доступ VPS к GitHub; при необходимости используй поддерживаемый Xray-install параметр --proxy."
   [[ -x "$XRAY_BIN" ]] || die "Xray не найден после установки."
 }
 install_hysteria_binary() {
