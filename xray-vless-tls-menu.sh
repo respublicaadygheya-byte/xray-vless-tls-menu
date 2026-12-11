@@ -424,8 +424,8 @@ generate_reality_keys() {
     [[ "$line" == *:* ]] || continue
     label="${line%%:*}"
     value="${line#*:}"
-    value="${value#" ${value%%[![:space:]]*}"}"
-    value="${value%" ${value##*[![:space:]]}"}"
+    value="${value#${value%%[![:space:]]*}}"
+    value="${value%${value##*[![:space:]]}}"
     normalized="$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]()')"
     case "$normalized" in
       privatekey) REALITY_PRIVATE="$value" ;;
